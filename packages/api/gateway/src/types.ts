@@ -129,6 +129,7 @@ export type TypertGatewayErrorCode =
   | 'gateway/context-not-found'
   | 'gateway/context-unavailable'
   | 'gateway/definition-unavailable'
+  | 'gateway/downlink-overflow'
   | 'gateway/input-invalid'
   | 'gateway/interactions-forbidden'
   | 'gateway/invocation-unavailable'

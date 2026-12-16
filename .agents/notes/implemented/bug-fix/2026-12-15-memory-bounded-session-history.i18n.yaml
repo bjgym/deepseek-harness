@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-15-memory-bounded-session-history.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-12-15-memory-bounded-session-history.md
+/agent-note-byte-bounded-session-history-and-remote-stream-frames:
+  en: 107da38fa7598d22
+  zh: cbd2bfc97c76b44f
+/agent-note-byte-bounded-session-history-and-remote-stream-frames/problem:
+  en: e66a050c1e20b97a
+  zh: a20ccbfb2b3a5500
+/agent-note-byte-bounded-session-history-and-remote-stream-frames/decision:
+  en: 250f88d23fdeb1fc
+  zh: 6bfc67d3003bcb18
+/agent-note-byte-bounded-session-history-and-remote-stream-frames/alternatives-considered:
+  en: bdf20a8f7d6255f6
+  zh: d4fe8676b616ef23
+/agent-note-byte-bounded-session-history-and-remote-stream-frames/consequences:
+  en: 8e3bbffa39743889
+  zh: 32ca991c75267561

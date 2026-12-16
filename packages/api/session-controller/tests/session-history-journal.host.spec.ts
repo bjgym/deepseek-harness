@@ -10,8 +10,9 @@ import SessionStore from '@deepseek-ai/dsh-session-store'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { type LlmAttemptId, type ToolCallId, createMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { MessageSource } from '@deepseek-ai/dsh-llm'
-import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionSeq, type Session, type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session'
 import { HistoryController } from '../src/history/controller.ts'
+import { paginate } from '../src/history.ts'
 import { WebController } from '../src/web/controller.ts'
 import type { SessionFollowFrame, SessionPage, SessionWireEvent } from '@deepseek-ai/dsh-api-session-controller/types'
 import { createSessionTestRemote, installSessionReadTestServices } from './test-remote.ts'
@@ -921,6 +922,142 @@ describe('Session history raw journal', () => {
     }
   })
 
+  it('cuts pages on encoded record bytes while keeping the newest tail and record alignment', async () => {
+    const { ctx } = await harness()
+    onTestFinished(() => ctx.fiber.dispose())
+    const session = await createLiveSession(ctx, { id: brandString<SessionId>('journal-byte-record-budget'), meta: { cwd: '/workspace' } })
+    session.append('turn/start', { turn: 1 })
+    appendUserText(session, 'prompt')
+    appendAssistantText(session, 'a'.repeat(400), 1)
+    const second = appendAssistantText(session, 'b'.repeat(400), 2)
+    const third = appendAssistantText(session, 'c'.repeat(400), 3)
+    const events = session.snapshotEvents()
+    const end = SessionSeq(session.seq - 1)
+    const bytes = (event: SessionEvent): number => Buffer.byteLength(JSON.stringify({ type: 'event', event }), 'utf8')
+    const newest = 2 + bytes(third)
+    const newestTwo = 2 + bytes(second) + 1 + bytes(third)
+
+    expect(paginate(events, undefined, 500, end, undefined, newest).events.map(event => event.seq))
+      .toEqual([third.seq])
+    expect(paginate(events, undefined, 500, end, undefined, newestTwo).events.map(event => event.seq))
+      .toEqual([second.seq, third.seq])
+    expect(paginate(events, undefined, 500, end, undefined, newestTwo - 1).events.map(event => event.seq))
+      .toEqual([third.seq])
+    expect(paginate(events, undefined, 500, end, undefined, 1).events.map(event => event.seq))
+      .toEqual([third.seq])
+    expect(paginate(events, undefined, 500, end, undefined, 1).hasMore).toBe(true)
+  })
+
+  it('bounds encoded pages and follow openings while preserving the tail', async () => {
+    const { ctx } = await harness()
+    onTestFinished(() => ctx.fiber.dispose())
+    const historyPageBytes = 16_384
+    const remote = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'p', model: 'm' }),
+      cwd: '/tmp',
+      historyPageBytes,
+    })
+    const session = await createLiveSession(ctx, { id: brandString<SessionId>('journal-byte-page-budget'), meta: { cwd: '/workspace' } })
+    const large = '历史'.repeat(120)
+    for (let turn = 1; turn <= 3; turn++) {
+      session.append('turn/start', { turn })
+      appendUserText(session, `prompt ${turn}`)
+      for (let step = 1; step <= 20; step++) appendAssistantText(session, `${turn}/${step}:${large}`, step, turn)
+      session.append('turn/end', { turn, reason: { kind: 'completed' } })
+    }
+    const address = { kind: 'session' as const, sessionId: session.id }
+    const window = { maxMessages: 500, turnWindow: { minMessages: 50, minTurns: 2 } }
+    const response = await remote.page({ address, ...window, throughSeq: session.seq - 1 })
+    if (!response.ok) throw new Error('expected a history page')
+    const page = response.value
+    expect(Buffer.byteLength(JSON.stringify(page), 'utf8')).toBeLessThanOrEqual(historyPageBytes)
+    expect(page.hasMore).toBe(true)
+    const pageEventList = pageEvents(page)
+    expect(pageEventList.at(-1)?.seq).toBe(session.seq - 1)
+    expect(pageEventList.every((event, index) => index === 0 || event.seq === pageEventList[index - 1]!.seq + 1)).toBe(true)
+    expect(pageEventList.filter(event => event.type === 'user/message' || event.type === 'assistant/message').length).toBeLessThan(50)
+
+    const abort = new AbortController()
+    const stream = remote.follow({ address, ...window }, abort.signal)[Symbol.asyncIterator]()
+    try {
+      const opening = await stream.next()
+      if (opening.done || opening.value.type !== 'snapshot') throw new Error('expected a snapshot')
+      expect(Buffer.byteLength(JSON.stringify(opening.value), 'utf8')).toBeLessThanOrEqual(historyPageBytes)
+      expect(opening.value.records.length).toBeGreaterThan(0)
+      expect(opening.value.records.at(-1)?.event.seq).toBe(session.seq - 1)
+      expect(opening.value.hasMore).toBe(true)
+    } finally {
+      abort.abort()
+      await stream.return?.(undefined)
+    }
+  })
+
+  it('bounds a byte-cut page when a replacement message cites earlier turns', async () => {
+    const { ctx } = await harness()
+    onTestFinished(() => ctx.fiber.dispose())
+    const historyPageBytes = 4096
+    const remote = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'p', model: 'm' }),
+      cwd: '/tmp',
+      historyPageBytes,
+    })
+    const session = await createLiveSession(ctx, {
+      id: brandString<SessionId>('journal-replacement-source-budget'),
+      meta: { cwd: '/workspace' },
+    })
+    session.append('turn/start', { turn: 1 })
+    appendUserText(session, 'turn one prompt')
+    appendAssistantText(session, 'turn one reply', 1, 1)
+    const turnOneSurface = [...session.surface.nodes]
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    session.append('turn/start', { turn: 2 })
+    appendUserText(session, 'turn two prompt')
+    for (let step = 1; step <= 12; step++) appendAssistantText(session, `${step}:${'x'.repeat(300)}`, step, 2)
+    const first = turnOneSurface[0]
+    const last = turnOneSurface.at(-1)
+    if (first === undefined || last === undefined) throw new Error('expected a turn-one surface')
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: '<context_checkpoint>summary</context_checkpoint>' }],
+      source: checkpointSource('journal-replacement-budget'),
+    }), {
+      surfaceOp: { op: 'replace', startSeq: first, endSeq: last },
+      sourceEventSeqs: [...turnOneSurface],
+    })
+
+    const response = await remote.page({
+      address: { kind: 'session', sessionId: session.id },
+      throughSeq: session.seq - 1,
+      maxMessages: 500,
+      turnWindow: { minMessages: 1, minTurns: 1 },
+    })
+    if (!response.ok) throw new Error('expected a history page')
+    const page = response.value
+    expect(page.records.at(-1)?.event.type).toBe('user/message')
+    expect(page.records.at(-1)?.event.seq).toBe(session.seq - 1)
+    expect(page.hasMore).toBe(true)
+    expect(Buffer.byteLength(JSON.stringify(page), 'utf8')).toBeLessThanOrEqual(historyPageBytes)
+    // The turn is not returned whole: the byte cut must shrink the page even
+    // though the newest record is a replacement citing events before the turn cut.
+    expect(page.records.length).toBeLessThan(12)
+
+    const abort = new AbortController()
+    const stream = remote.follow({
+      address: { kind: 'session', sessionId: session.id },
+      maxMessages: 500,
+      turnWindow: { minMessages: 1, minTurns: 1 },
+    }, abort.signal)[Symbol.asyncIterator]()
+    try {
+      const opening = await stream.next()
+      if (opening.done || opening.value.type !== 'snapshot') throw new Error('expected a follow opening')
+      expect(opening.value.records.at(-1)?.event.seq).toBe(session.seq - 1)
+      expect(opening.value.hasMore).toBe(true)
+      expect(Buffer.byteLength(JSON.stringify(opening.value), 'utf8')).toBeLessThanOrEqual(historyPageBytes)
+    } finally {
+      abort.abort()
+      await stream.return?.(undefined)
+    }
+  })
+
   it('keeps an earlier declared source on the same message-aligned page', async () => {
     const { ctx } = await harness()
     const remote = await createSessionTestRemote(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
@@ -939,6 +1076,11 @@ describe('Session history raw journal', () => {
     if (!response.ok) throw new Error('unreachable')
     expect(pageEvents(response.value).map(event => event.seq)).toEqual([source.seq, laterSource.seq, message.seq])
     expect(response.value.hasMore).toBe(false)
+    const limited = paginate(
+      session.snapshotEvents(), undefined, 1, SessionSeq(message.seq), undefined, 1,
+    )
+    expect(limited.events.map(event => event.seq)).toEqual([source.seq, laterSource.seq, message.seq])
+    expect(limited.hasMore).toBe(false)
     await ctx.fiber.dispose()
   })
 

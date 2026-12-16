@@ -25,6 +25,8 @@ export interface SyntheticV0SessionShape {
   readonly turns: number
   /** Text deltas per reply; each reply also contains one quarter as many reasoning deltas. */
   readonly textDeltas: number
+  /** Additional characters appended to every delta to enlarge event payloads without adding events. */
+  readonly deltaPadding?: number
 }
 
 /** Canonical current-generation filename produced by the runtime under test. */
@@ -60,12 +62,13 @@ class ReleasedV0FixtureBuilder {
 
   appendTurns(shape: SyntheticV0SessionShape): void {
     const reasoningDeltas = Math.floor(shape.textDeltas / 4)
+    const filler = shape.deltaPadding === undefined ? '' : ` ${'x'.repeat(shape.deltaPadding)}`
     for (let turn = 1; turn <= shape.turns; turn += 1) {
-      this.appendTurn(turn, reasoningDeltas, shape.textDeltas)
+      this.appendTurn(turn, reasoningDeltas, shape.textDeltas, filler)
     }
   }
 
-  private appendTurn(turn: number, reasoningDeltaCount: number, textDeltaCount: number): void {
+  private appendTurn(turn: number, reasoningDeltaCount: number, textDeltaCount: number, filler: string): void {
     this.appendEvent('turn/start', { turn })
     this.appendEvent('step/start', { turn, step: 1 })
     this.appendEvent('user/message', {
@@ -77,7 +80,7 @@ class ReleasedV0FixtureBuilder {
     const firstChunkSeq = this.appendChunk(turn, { type: 'block-start', index: 0, blockType: 'reasoning' })
     const reasoningDeltas = Array.from(
       { length: reasoningDeltaCount },
-      (_, index) => `r${String(index)} `,
+      (_, index) => `r${String(index)} ${filler}`,
     )
     this.appendDeltas('reasoning', turn, 0, reasoningDeltas)
     const reasoning = reasoningDeltas.join('')
@@ -85,7 +88,7 @@ class ReleasedV0FixtureBuilder {
     this.appendChunk(turn, { type: 'block-start', index: 1, blockType: 'text' })
     const textDeltas = Array.from(
       { length: textDeltaCount },
-      (_, index) => `w${String(index)} `,
+      (_, index) => `w${String(index)} ${filler}`,
     )
     this.appendDeltas('text', turn, 1, textDeltas)
     const text = textDeltas.join('')

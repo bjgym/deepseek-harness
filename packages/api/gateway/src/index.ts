@@ -147,6 +147,7 @@ type ConnectionRpcError = Extract<ConnectionRpcResult, { readonly ok: false }>['
 const NEVER_ABORTED_SIGNAL = new AbortController().signal
 const DEFAULT_WEBSOCKET_HEARTBEAT_INTERVAL_MS = 2_000
 const DEFAULT_STREAM_INBOX_BYTES = 262_144
+const DEFAULT_STREAM_FRAME_BYTES = 16_777_216
 const DEFAULT_STREAM_OUTBOX_BYTES = 1_048_576
 const EMPTY_ASYNC_ITERABLE: AsyncIterable<never> = {
   [Symbol.asyncIterator]: () => ({ next: () => Promise.resolve({ value: undefined, done: true }) }),
@@ -160,6 +161,8 @@ export interface Config {
   readonly websocketHeartbeatIntervalMs?: number
   /** Buffered uplink frame bytes one logical stream may hold before it fails with `gateway/uplink-overflow`. @default 262144 */
   readonly streamInboxBytes?: number
+  /** Largest encoded downlink frame one logical stream may send before it fails with `gateway/downlink-overflow`. @default 16777216 */
+  readonly streamFrameBytes?: number
   /**
    * Encoded downlink bytes one WebSocket connection may have queued and unwritten before every logical stream on it
    * pauses reading its source. Items leave in the order their streams produced them. @default 1048576
@@ -172,6 +175,7 @@ export interface Config {
 interface ResolvedConfig extends Config {
   readonly websocketHeartbeatIntervalMs: number
   readonly streamInboxBytes: number
+  readonly streamFrameBytes: number
   readonly streamOutboxBytes: number
   readonly websocketCompression: 'none' | 'deflate'
 }
@@ -223,6 +227,7 @@ export class TypertGatewayService extends Service implements TypertGateway {
     websocketHeartbeatIntervalMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS)
       .default(DEFAULT_WEBSOCKET_HEARTBEAT_INTERVAL_MS),
     streamInboxBytes: z.number().step(1).min(1).default(DEFAULT_STREAM_INBOX_BYTES),
+    streamFrameBytes: z.number().step(1).min(1).default(DEFAULT_STREAM_FRAME_BYTES),
     streamOutboxBytes: z.number().step(1).min(1).default(DEFAULT_STREAM_OUTBOX_BYTES),
     websocketCompression: z.union([z.const('none'), z.const('deflate')]).default('deflate'),
   })
@@ -268,6 +273,7 @@ export class TypertGatewayService extends Service implements TypertGateway {
           {
             heartbeatIntervalMs: resolved.websocketHeartbeatIntervalMs,
             streamInboxBytes: resolved.streamInboxBytes,
+            streamFrameBytes: resolved.streamFrameBytes,
             streamOutboxBytes: resolved.streamOutboxBytes,
             compression: resolved.websocketCompression === 'deflate',
           },

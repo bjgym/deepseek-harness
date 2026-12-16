@@ -24,7 +24,21 @@ import type {
 
 /** Message budget applied when a history request omits `maxMessages`. */
 export const DEFAULT_MAX_MESSAGES = 50
+/** Default encoded-byte budget for one history page or follow opening. */
+export const DEFAULT_HISTORY_PAGE_BYTES = 4 * 1024 * 1024
+/** Encoded bytes reserved for the transport envelope around one history-bearing frame. */
+const HISTORY_FRAME_OVERHEAD_BYTES = 1024
 const MESSAGE_TYPES = new Set(['user/message', 'assistant/message'])
+
+/**
+ * Compute the encoded budget for one records array inside a transport frame.
+ * @param maxFrameBytes - configured complete-frame byte budget.
+ * @param frameWithEmptyRecordsBytes - encoded bytes of the complete frame value with `records: []`.
+ * @returns encoded bytes available for the records array; never negative.
+ */
+export function historyRecordBudget(maxFrameBytes: number, frameWithEmptyRecordsBytes: number): number {
+  return Math.max(0, maxFrameBytes - HISTORY_FRAME_OVERHEAD_BYTES - (frameWithEmptyRecordsBytes - 2))
+}
 
 /**
  * Reject an invalid message budget or turn window.
@@ -127,6 +141,9 @@ export function rejectNotFound(address: SessionAddress): never {
  * @param maxMessages - message budget.
  * @param throughSeq - inclusive log cut.
  * @param turnWindow - optional turn-boundary stop rule.
+ * @param maxRecordsBytes - optional encoded-byte budget for the returned records array; the cut may start at any
+ * record boundary and never splits an append-origin message source group; a replacement message's
+ * `sourceEventSeqs` list is not one page group.
  * @returns the page events and whether older events remain.
  */
 export function paginate(
@@ -135,6 +152,7 @@ export function paginate(
   maxMessages: number,
   throughSeq: SessionSeqCursor,
   turnWindow?: SessionPageRequest['turnWindow'],
+  maxRecordsBytes?: number,
 ): { readonly events: SessionEvent[]; readonly hasMore: boolean } {
   const end = SessionLogOffset(Math.min(throughSeq + 1, beforeSeq ?? throughSeq + 1))
   let count = 0
@@ -163,7 +181,57 @@ export function paginate(
       break
     }
   }
-  return { events: events.slice(cut, end), hasMore: cut > 0 }
+  const limited = maxRecordsBytes === undefined ? cut : cutByRecordBytes(events, end, cut, maxRecordsBytes)
+  return { events: events.slice(limited, end), hasMore: limited > 0 }
+}
+
+/**
+ * Keep the newest record-aligned range that fits the encoded-byte budget.
+ * @param events - contiguous events starting at seq 0.
+ * @param end - exclusive upper offset.
+ * @param baseCut - oldest offset allowed by the message and turn budgets.
+ * @param maxBytes - encoded-byte budget for the records array.
+ * @returns the chosen inclusive start offset; when only an over-budget tail remains, its newest valid record boundary ships whole.
+ */
+function cutByRecordBytes(
+  events: readonly SessionEvent[],
+  end: number,
+  baseCut: number,
+  maxBytes: number,
+): number {
+  let bytes = 2
+  let records = 0
+  let minGroupStart = Number.POSITIVE_INFINITY
+  const groupStarts = new Set<number>()
+  let chosenAligned: number | undefined
+  let chosen: number | undefined
+  for (let index = end - 1; index >= baseCut; index--) {
+    const event = events[index] as SessionEvent
+    const encoded = Buffer.byteLength(JSON.stringify(entryFor(event)), 'utf8')
+    bytes += encoded + (records > 0 ? 1 : 0)
+    records++
+    // Only append-origin messages count toward the page window, so only their
+    // source groups bound a record cut. A replacement message's sourceEventSeqs
+    // lists the whole range it shadows; treating that list as one contiguous
+    // group would skip the budget check across thousands of older records.
+    if (MESSAGE_TYPES.has(event.type) && isAppendSurfaceEvent(event)) {
+      let groupStart = event.seq
+      const sources = event.sourceEventSeqs
+      if (sources !== undefined) {
+        for (const source of sources) {
+          if (source >= baseCut && source < groupStart) groupStart = source
+        }
+      }
+      if (groupStart < minGroupStart) minGroupStart = groupStart
+      groupStarts.add(groupStart)
+    }
+    if (index !== baseCut && index > minGroupStart) continue
+    if (bytes > maxBytes) return chosenAligned ?? chosen ?? index
+    if (index === baseCut || event.type === 'turn/start' || groupStarts.has(index)) chosenAligned = index
+    chosen = index
+    if (index === baseCut) break
+  }
+  return chosenAligned ?? chosen ?? baseCut
 }
 
 /**

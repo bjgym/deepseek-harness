@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.3.0-rc.2/remote-stream-frame-limits/guide.md
+/:
+  en: 39dd67e5c4b5bc9d
+  zh: ea80b5f6e70952d5
+/remote-stream-and-history-byte-limits:
+  en: cc25dacd55e46852
+  zh: 0fdaa15db2bd5b4e
+/remote-stream-and-history-byte-limits/change:
+  en: fcafde73869bb93b
+  zh: 496e050254b7f248
+/remote-stream-and-history-byte-limits/migration:
+  en: 59b024a2703f3aed
+  zh: 9633e5d7299491e7

@@ -193,6 +193,8 @@ describe('Session-list work slices', () => {
   it('resolves default and overridden budgets', () => {
     expect(SessionController.Config({}).listWorkSliceMs).toBe(16)
     expect(SessionController.Config({ listWorkSliceMs: 32 })).toMatchObject({ listWorkSliceMs: 32 })
+    expect(SessionController.Config({}).historyPageBytes).toBe(4 * 1024 * 1024)
+    expect(SessionController.Config({ historyPageBytes: 2048 })).toMatchObject({ historyPageBytes: 2048 })
   })
 
   it('rejects the nativeOpen field that moved to workspace-files', () => {
@@ -223,6 +225,10 @@ describe('Session-list work slices', () => {
 
   it.each([0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY])('rejects invalid work-slice budget %s', (listWorkSliceMs) => {
     expect(() => SessionController.Config({ listWorkSliceMs })).toThrow()
+  })
+
+  it.each([0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY])('rejects invalid history page budget %s', (historyPageBytes) => {
+    expect(() => SessionController.Config({ historyPageBytes })).toThrow()
   })
 
   it.each<Phase>(['live', 'cold'])('yields between %s summaries that each exhaust the work slice', async (phase) => {

@@ -17,7 +17,7 @@ import {
   ciTimeBudget,
   PERFORMANCE_BUDGET_HEADROOM,
 } from '../support/calibration.ts'
-import { recordTimings, type BenchmarkCase } from '../support/scaling-report.ts'
+import { recordPeakMemory, recordTimings, type BenchmarkCase } from '../support/scaling-report.ts'
 import type {
   SessionOpenBenchmarkScenario,
   SessionOpenWorkerReport,
@@ -37,6 +37,8 @@ import { writeSyntheticRetrySession, type SyntheticRetrySessionWrite } from './s
 const SHAPE = { turns: 200, textDeltas: 500 } as const
 /** 20 turns × 500 failed attempts: 10,000 each of `llm/retry` and `llm/retry-started`. */
 const RETRY_SHAPE = { turns: 20, retriesPerTurn: 500 } as const
+/** 25 turns × (200 text + 50 reasoning deltas) with 2 KiB per delta: a history page above the default byte budget. */
+const LARGE_EVENT_SHAPE = { turns: 25, textDeltas: 200, deltaPadding: 2_048 } as const
 /** Fresh processes per normal-heap scenario; the median enforces each timing budget. */
 const ATTEMPTS = 5
 /** A stuck child is reaped well before the outer test and hook deadlines. */
@@ -46,6 +48,11 @@ const CONSTRAINED_HEAP_MB = 128
 
 type SessionAccessKind = 'first-open' | 'post-upgrade-reopen'
 type SessionBenchmarkEndpoint = 'phases' | 'first-history' | 'agent-resume'
+const LARGE_EVENT_CASE: BenchmarkCase = {
+  id: 'session-open/large-event/first-history-encoded',
+  measures: 'Host delivery and JSON encoding of the first history snapshot for a Session with large embedded event payloads under a 128 MB old-space limit.',
+  affects: 'Opening a Session with large tool or message output in the Web client.',
+}
 
 const SOURCE_GENERATION_BY_ACCESS = {
   'first-open': 'released-v0',
@@ -566,5 +573,46 @@ describe('opening a retry-heavy Session in a new process', () => {
     }, { totalMs: { ms: result.totalMs.median, cpuMs: result.cpuUserMs.median + result.cpuSystemMs.median } },
     { totalMs: RETRY_REOPEN_FIRST_HISTORY_BUDGET_MS })
     expect(result.totalMs.median).toBeLessThanOrEqual(RETRY_REOPEN_FIRST_HISTORY_BUDGET_MS)
+  })
+})
+
+describe('first history of a Session with large event payloads', () => {
+  let scratch = ''
+  let facts: SyntheticV0SessionWrite | undefined
+  let sample = 0
+
+  beforeAll(async () => {
+    scratch = await mkdtemp(join(tmpdir(), 'dsh-session-large-event-bench-'))
+    facts = await writeSyntheticReleasedV0Session(join(scratch, 'source'), LARGE_EVENT_SHAPE)
+  })
+  afterAll(async () => { await rm(scratch, { recursive: true, force: true }) })
+
+  it('delivers and encodes the first history under a constrained heap', async () => {
+    if (facts === undefined) throw new Error('large-event Session source is not prepared')
+    const root = join(scratch, `sample-${String(sample++)}`)
+    await mkdir(join(root, SYNTHETIC_SESSION_DIRECTORY), { recursive: true })
+    await copyFile(facts.path, join(root, SYNTHETIC_SESSION_DIRECTORY, SYNTHETIC_V0_FILENAME))
+    const report = requireReport(
+      await runWorker(root, 'first-history-encoded', CONSTRAINED_HEAP_MB),
+      'first-history-encoded',
+      CONSTRAINED_HEAP_MB,
+    )
+    if (report.encodedBytes === undefined) throw new Error('first-history-encoded did not report its encoded snapshot size')
+    console.log(JSON.stringify({
+      benchmark: LARGE_EVENT_CASE.id,
+      workload: {
+        ...LARGE_EVENT_SHAPE,
+        events: facts.events,
+        logicalBytes: facts.logicalBytes,
+        compressedBytes: facts.compressedBytes,
+      },
+      heapLimitMb: CONSTRAINED_HEAP_MB,
+      report,
+    }))
+    recordTimings(LARGE_EVENT_CASE, {
+      totalMs: { ms: report.totalMs, cpuMs: report.cpuUserMs + report.cpuSystemMs },
+    })
+    recordPeakMemory(LARGE_EVENT_CASE, { peakRssMb: report.afterGc.peakRssMb })
+    expect(report.encodedBytes).toBeGreaterThan(0)
   })
 })

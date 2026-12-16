@@ -38,6 +38,7 @@ export type SessionOpenBenchmarkScenario =
   | 'phase-migrate'
   | 'phase-steady'
   | 'first-history'
+  | 'first-history-encoded'
   | 'agent-resume'
 
 /** One post-GC process memory observation. */
@@ -69,6 +70,7 @@ export interface SessionOpenWorkerReport {
   readonly cpuUserMs: number
   readonly cpuSystemMs: number
   readonly events: number
+  readonly encodedBytes?: number
   readonly beforeGc: BenchmarkMemorySnapshot
   readonly afterGc: BenchmarkMemorySnapshot
   readonly retained: BenchmarkMemoryDelta
@@ -167,7 +169,7 @@ class SessionBenchmarkHost {
     await installProjectionSet(ctx)
     await ctx.plugin(JsonlSessionPersistence, { root, compression: 'zstd' })
     let history: WebController | undefined
-    if (scenario === 'first-history') {
+    if (scenario === 'first-history' || scenario === 'first-history-encoded') {
       new BenchmarkSessionQuery(ctx)
       history = new WebController(ctx, new HistoryController(ctx), (observation) => {
         // First-history ends at snapshot delivery; Agent-resume owns live activation and retention.
@@ -191,6 +193,7 @@ class SessionBenchmarkHost {
       scenario: this.scenario,
       totalMs,
       ...measured.phases === undefined ? {} : { phases: measured.phases },
+      ...measured.encodedBytes === undefined ? {} : { encodedBytes: measured.encodedBytes },
       cpuUserMs: cpu.user / 1_000,
       cpuSystemMs: cpu.system / 1_000,
       events: measured.events,
@@ -213,12 +216,14 @@ class SessionBenchmarkHost {
   private runScenario(): Promise<{
     readonly events: number
     readonly phases?: SessionOpenWorkerReport['phases']
+    readonly encodedBytes?: number
   }> {
     switch (this.scenario) {
       case 'phase-migrate':
       case 'phase-steady':
         return this.measurePhases()
       case 'first-history':
+      case 'first-history-encoded':
         return this.measureFirstHistory()
       case 'agent-resume':
         return this.measureAgentResume()
@@ -248,7 +253,7 @@ class SessionBenchmarkHost {
     }
   }
 
-  private async measureFirstHistory(): Promise<{ readonly events: number }> {
+  private async measureFirstHistory(): Promise<{ readonly events: number; readonly encodedBytes?: number }> {
     const abort = new AbortController()
     this.historyAbort = abort
     const history = this.history
@@ -261,8 +266,13 @@ class SessionBenchmarkHost {
     if (first.done || first.value.type !== 'snapshot') {
       throw new Error('Session history did not produce an opening snapshot')
     }
-    this.retained = { history, iterator, first }
-    return { events: first.value.records.length }
+    if (this.scenario !== 'first-history-encoded') {
+      this.retained = { history, iterator, first }
+      return { events: first.value.records.length }
+    }
+    const encoded = JSON.stringify(first.value)
+    this.retained = { history, iterator, first, encoded }
+    return { events: first.value.records.length, encodedBytes: Buffer.byteLength(encoded, 'utf8') }
   }
 
   private async measureAgentResume(): Promise<{ readonly events: number }> {
@@ -285,10 +295,11 @@ const scenarios: readonly SessionOpenBenchmarkScenario[] = [
   'phase-migrate',
   'phase-steady',
   'first-history',
+  'first-history-encoded',
   'agent-resume',
 ]
 if (root === undefined || !scenarios.includes(scenarioValue as SessionOpenBenchmarkScenario)) {
-  throw new Error('usage: session-open.worker.js <root> <phase-migrate|phase-steady|first-history|agent-resume>')
+  throw new Error('usage: session-open.worker.js <root> <phase-migrate|phase-steady|first-history|first-history-encoded|agent-resume>')
 }
 const scenario = scenarioValue as SessionOpenBenchmarkScenario
 const host = await SessionBenchmarkHost.create(root, scenario)

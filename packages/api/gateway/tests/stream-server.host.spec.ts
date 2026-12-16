@@ -511,6 +511,33 @@ describe('Remote stream mux server downlink order', () => {
     await once(client, 'close')
   })
 
+  it('fails only the stream whose item exceeds the encoded frame ceiling', async () => {
+    const entry = await startMux(async endpoint => (async function *() {
+      yield endpoint === 'fixture/big' ? 'x'.repeat(2_048) : 'ok'
+    })(), 2_000, 262_144, true, undefined, 1_048_576, 1_024)
+    const client = await connect(entry.url)
+    const frames = collectFrames(client)
+    client.send(openFrame('big', 'fixture/big'))
+    client.send(openFrame('small', 'fixture/small'))
+    await vi.waitFor(() => {
+      expect(frames).toEqual(expect.arrayContaining([
+        {
+          type: 'error',
+          streamId: 'big',
+          error: {
+            code: 'gateway/downlink-overflow',
+            message: 'api gateway: Remote stream item exceeds 1024 encoded bytes',
+            details: { endpoint: 'fixture/big' },
+          },
+        },
+        { type: 'item', streamId: 'small', value: 'ok' },
+      ]))
+    })
+    expect(client.readyState).toBe(WebSocket.OPEN)
+    client.close()
+    await once(client, 'close')
+  })
+
   it('pauses every stream while the connection backlog exceeds its bound and resumes when it drains', async () => {
     const source = pushSource()
     const pulled: string[] = []
@@ -532,6 +559,41 @@ describe('Remote stream mux server downlink order', () => {
     expect(pulled).toEqual(['x1'])
     held.release()
     await vi.waitFor(() => { expect(frames.map(frame => frame.value)).toEqual(['x1', 'x2']) })
+    client.close()
+    await once(client, 'close')
+  })
+
+  it('does not request a new stream source while the connection backlog is over its bound', async () => {
+    const source = pushSource()
+    const openedB = Promise.withResolvers<undefined>()
+    const releaseB = Promise.withResolvers<undefined>()
+    let pullsB = 0
+    let opened = 0
+    const entry = await startMux(async (endpoint, _payload, _uplink, _peer, control) => {
+      opened++
+      if (endpoint === 'fixture/a') return source.source(control.signal)
+      openedB.resolve(undefined)
+      return (async function *() {
+        pullsB++
+        await releaseB.promise
+        yield 'b1'
+      })()
+    }, 2_000, 262_144, true, undefined, 1)
+    const client = await connect(entry.url)
+    const frames = collectFrames(client)
+    client.send(openFrame('a', 'fixture/a'))
+    await vi.waitFor(() => { expect(opened).toBe(1) })
+    const held = holdWrites(acceptedSocket(entry.mux))
+    source.push('a1')
+    await vi.waitFor(() => { expect(held.written).toEqual(['a1']) })
+    client.send(openFrame('b', 'fixture/b'))
+    await openedB.promise
+    await new Promise<void>((resolve) => { setImmediate(resolve) })
+    expect(pullsB).toBe(0)
+    held.release()
+    await vi.waitFor(() => { expect(pullsB).toBe(1) })
+    releaseB.resolve(undefined)
+    await vi.waitFor(() => { expect(frames).toEqual(expect.arrayContaining([{ type: 'item', streamId: 'b', value: 'b1' }])) })
     client.close()
     await once(client, 'close')
   })
@@ -854,11 +916,13 @@ async function startMux(
   compression = true,
   peer?: PeerScope,
   streamOutboxBytes = 1_048_576,
+  streamFrameBytes = 16_777_216,
 ): Promise<RunningMux> {
   const admitted = peer ?? await fixturePeer()
   const mux = new RemoteStreamMuxServer(open, mapFailure, {
     heartbeatIntervalMs,
     streamInboxBytes,
+    streamFrameBytes,
     streamOutboxBytes,
     compression,
   })

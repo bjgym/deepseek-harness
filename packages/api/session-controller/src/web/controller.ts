@@ -44,18 +44,24 @@ export class WebController {
         throw error
       })
     validateObservationAddress(request.address, observation)
-    let opening: SessionFollowFrame = {
-      type: 'snapshot',
-      header: { ...observation.header },
-      projections: projections(observation),
-      ...history(observation, spec),
+    const header = { ...observation.header }
+    const projectionBaseline = projections(observation)
+    const assistantSnapshot = assistantListener?.snapshot()
+    const snapshotBase = {
+      type: 'snapshot' as const,
+      header,
+      cursor: observation.cursor,
+      projections: projectionBaseline,
+      hasMore: false,
+      ...assistantSnapshot === undefined ? {} : { assistantStream: assistantSnapshot.baseline },
+    }
+    const fixedBytes = Buffer.byteLength(JSON.stringify({ ...snapshotBase, records: [] }), 'utf8')
+    const opening: SessionFollowFrame = {
+      ...snapshotBase,
+      ...history(observation, spec, this.historyController.recordBudget(fixedBytes)),
     }
     listener.setCursor(opening.cursor)
-    if (assistantListener !== undefined) {
-      const { baseline: assistantStream, ordinal } = assistantListener.snapshot()
-      opening = { ...opening, assistantStream }
-      assistantListener.setOrdinalCut(ordinal)
-    }
+    if (assistantListener !== undefined && assistantSnapshot !== undefined) assistantListener.setOrdinalCut(assistantSnapshot.ordinal)
     // Increments come from the queue, so the opening ends this lease in every branch;
     // activation continues on its own retained lease. Promotion starts before the opening is
     // delivered, so a consumer that stops after the snapshot still gets the activation it asked for.

@@ -234,6 +234,8 @@ export interface Config {
   readonly websocketHeartbeatIntervalMs?: number
   /** Buffered uplink frame bytes one logical stream may hold before it fails with `gateway/uplink-overflow`. @default 262144 */
   readonly streamInboxBytes?: number
+  /** Largest encoded downlink frame one logical stream may send before it fails with `gateway/downlink-overflow`. @default 16777216 */
+  readonly streamFrameBytes?: number
   /**
    * Encoded downlink bytes one WebSocket connection may have queued and unwritten before every logical stream on it
    * pauses reading its source. Items leave in the order their streams produced them. @default 1048576
@@ -279,6 +281,13 @@ export interface Config {
   readonly nativeOpen?: never
   /** Positive integral milliseconds of list work before yielding between complete rows. */
   readonly listWorkSliceMs?: number
+  /**
+   * Soft encoded-byte budget for one history page or follow opening, including metadata; a cut can start at any
+   * record boundary without splitting an append-origin message source group; a replacement message's
+   * `sourceEventSeqs` list is not grouped with it.
+   * @default 4194304
+   */
+  readonly historyPageBytes?: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-api-session-controller -->

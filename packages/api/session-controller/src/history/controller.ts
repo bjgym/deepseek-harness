@@ -6,8 +6,8 @@ import type { SessionId, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import {
-  DEFAULT_MAX_MESSAGES, paginate, pageRecords, entryFor, addressId,
-  validateHistoryWindow, validateAddress, rejectNotFound,
+  DEFAULT_HISTORY_PAGE_BYTES, DEFAULT_MAX_MESSAGES, historyRecordBudget, paginate, pageRecords, entryFor,
+  addressId, validateHistoryWindow, validateAddress, rejectNotFound,
 } from '../history.ts'
 import { EventListener, ProjectionListener } from './listener.ts'
 import { SessionAssistantStreamsListener } from './assistant-stream.ts'
@@ -24,9 +24,24 @@ export class HistoryController {
   /** Reconnect state for this controller's assistant subscriptions. */
   readonly streamsListener: SessionAssistantStreamsListener
 
-  /** @param ctx - Host context carrying Session reads and projections. */
-  constructor(private readonly ctx: Context) {
+  /**
+   * @param ctx - Host context carrying Session reads and projections.
+   * @param historyPageBytes - soft encoded-byte budget for one history page or follow opening.
+   */
+  constructor(
+    private readonly ctx: Context,
+    private readonly historyPageBytes: number = DEFAULT_HISTORY_PAGE_BYTES,
+  ) {
     this.streamsListener = new SessionAssistantStreamsListener(this.ctx)
+  }
+
+  /**
+   * Compute the encoded records-array budget for one frame with known fixed fields.
+   * @param frameWithEmptyRecordsBytes - encoded bytes of the complete frame value with `records: []`.
+   * @returns encoded bytes available for the records array.
+   */
+  recordBudget(frameWithEmptyRecordsBytes: number): number {
+    return historyRecordBudget(this.historyPageBytes, frameWithEmptyRecordsBytes)
   }
 
   /**
@@ -40,7 +55,9 @@ export class HistoryController {
     try {
       return await this.usingObservation({ sessionId: addressId(request.address), projection: request.address.kind === 'subagent' }, signal, (observation) => {
         validateObservationAddress(request.address, observation)
-        return history(observation, spec)
+        const frame = { cursor: observation.cursor, records: [], hasMore: false }
+        const fixedBytes = Buffer.byteLength(JSON.stringify(frame), 'utf8')
+        return history(observation, spec, this.recordBudget(fixedBytes))
       })
     } catch (error: unknown) {
       if (remoteErrorOf(error)?.code === 'session/not-found') rejectNotFound(request.address)
@@ -211,9 +228,14 @@ export function validateObservationAddress(address: SessionAddress, observation:
  * Convert a borrowed observation to one page without acquiring or retaining it.
  * @param observation - exact read cut owned by the caller.
  * @param request - validated page window and optional inclusive cut.
+ * @param maxRecordsBytes - optional encoded-byte budget for the records array.
  * @returns a chronological page at the requested cut.
  */
-export function history(observation: SessionObservation, request: Omit<SessionPageRequest, 'address'> & { readonly maxMessages: number }): SessionEventsPage {
+export function history(
+  observation: SessionObservation,
+  request: Omit<SessionPageRequest, 'address'> & { readonly maxMessages: number },
+  maxRecordsBytes?: number,
+): SessionEventsPage {
   const cursor = request.throughSeq === undefined ? observation.cursor
     : request.throughSeq === -1 ? -1 : SessionSeq(request.throughSeq)
   if (cursor > observation.cursor) {
@@ -226,6 +248,7 @@ export function history(observation: SessionObservation, request: Omit<SessionPa
     request.maxMessages,
     cursor,
     request.turnWindow,
+    maxRecordsBytes,
   )
   return { cursor, records: pageRecords(page.events), hasMore: page.hasMore }
 }

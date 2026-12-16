@@ -47,6 +47,8 @@ export interface RemoteStreamMuxServerOptions {
   readonly heartbeatIntervalMs: number
   /** Buffered uplink frame bytes one logical stream may hold before it fails. */
   readonly streamInboxBytes: number
+  /** Largest encoded downlink item frame one logical stream may send before it fails. */
+  readonly streamFrameBytes: number
   /** Queued, unwritten downlink bytes one connection may hold before its streams pause reading their sources. */
   readonly streamOutboxBytes: number
   /** Whether accepted connections negotiate the `permessage-deflate` extension. */
@@ -58,6 +60,7 @@ export class RemoteStreamMuxServer {
   private readonly server: WebSocketServer
   private readonly heartbeatIntervalMs: number
   private readonly streamInboxBytes: number
+  private readonly streamFrameBytes: number
   private readonly streamOutboxBytes: number
   private readonly compression: boolean
   private readonly connections = new Set<Promise<void>>()
@@ -76,6 +79,7 @@ export class RemoteStreamMuxServer {
   ) {
     this.heartbeatIntervalMs = options.heartbeatIntervalMs
     this.streamInboxBytes = options.streamInboxBytes
+    this.streamFrameBytes = options.streamFrameBytes
     this.streamOutboxBytes = options.streamOutboxBytes
     this.compression = options.compression
     this.server = new WebSocketServer({
@@ -105,7 +109,8 @@ export class RemoteStreamMuxServer {
       const bound: BoundStreamOpener = (endpoint, payload, uplink, control, window) =>
         this.open(endpoint, payload, uplink, peer, control, window)
       const connection = new RemoteStreamMuxConnection(
-        websocket, bound, this.failure, this.streamInboxBytes, this.streamOutboxBytes, this.compression, alive,
+        websocket, bound, this.failure, this.streamInboxBytes, this.streamFrameBytes, this.streamOutboxBytes,
+        this.compression, alive,
       )
       const done = connection.run().catch((error: unknown) => {
         console.error('[api-gateway] Remote stream connection failed:', error)
@@ -179,6 +184,7 @@ class RemoteStreamMuxConnection {
     private readonly open: BoundStreamOpener,
     private readonly failure: RemoteStreamFailureMapper,
     private readonly streamInboxBytes: number,
+    private readonly streamFrameBytes: number,
     private readonly streamOutboxBytes: number,
     private readonly compression: boolean,
     private readonly alive: () => void,
@@ -288,17 +294,46 @@ class RemoteStreamMuxConnection {
         maxBytes: this.streamInboxBytes,
         frameOverheadBytes: Buffer.byteLength(JSON.stringify({ type: 'item', streamId, value: null }), 'utf8') - 'null'.length,
       })
+      const iterator = source[Symbol.asyncIterator]()
       let written: Promise<void> = Promise.resolve()
       let writeFailure: { readonly error: unknown } | undefined
-      for await (const value of source) {
+      const throwWriteFailure = (): void => {
         if (writeFailure !== undefined) throw writeFailure.error
-        written = this.send({ type: 'item', streamId, value })
-        written.catch((error: unknown) => { writeFailure ??= { error } })
-        await this.backlogDrained(active.abort.signal)
-        // A cancelled stream stops at once; it does not wait for other streams to drain the connection backlog.
-        if (active.abort.signal.aborted) break
       }
-      if (!active.abort.signal.aborted) await written
+      const isAborted = (): boolean => active.abort.signal.aborted
+      let exhausted = false
+      let iterationFailure: { readonly error: unknown } | undefined
+      try {
+        for (;;) {
+          await this.backlogDrained(active.abort.signal)
+          throwWriteFailure()
+          if (isAborted()) break
+          const next = await iterator.next()
+          if (next.done) {
+            exhausted = true
+            break
+          }
+          throwWriteFailure()
+          await this.backlogDrained(active.abort.signal)
+          throwWriteFailure()
+          if (isAborted()) break
+          written = this.send({ type: 'item', streamId, value: next.value }, endpoint)
+          written.catch((error: unknown) => { writeFailure ??= { error } })
+        }
+        if (!active.abort.signal.aborted) await written
+      } catch (error) {
+        iterationFailure = { error }
+      } finally {
+        if (!exhausted) {
+          try {
+            await iterator.return?.()
+          } catch (error) {
+            // A source cleanup failure must not replace the failure that stopped its iteration.
+            iterationFailure ??= { error }
+          }
+        }
+      }
+      if (iterationFailure !== undefined) throw iterationFailure.error
       outcome = { failed: false }
     } catch (error) {
       outcome = { failed: true, error }
@@ -311,24 +346,24 @@ class RemoteStreamMuxConnection {
       // end); the Client is still waiting for that terminal frame. Any other
       // abort is a cancellation.
       const reason: unknown = active.abort.signal.reason
-      if (remoteErrorOf(reason) !== undefined) await this.sendFailure(streamId, reason)
+      if (remoteErrorOf(reason) !== undefined) await this.sendFailure(streamId, endpoint, reason)
       return
     }
     if (outcome.failed) {
-      await this.sendFailure(streamId, outcome.error)
+      await this.sendFailure(streamId, endpoint, outcome.error)
       return
     }
     try {
-      await this.send({ type: 'end', streamId })
+      await this.send({ type: 'end', streamId }, endpoint)
     } catch (error) {
-      await this.sendFailure(streamId, error)
+      await this.sendFailure(streamId, endpoint, error)
     }
   }
 
-  private async sendFailure(streamId: string, error: unknown): Promise<void> {
+  private async sendFailure(streamId: string, endpoint: string, error: unknown): Promise<void> {
     if (this.socket.readyState !== WebSocket.OPEN) return
     try {
-      await this.send({ type: 'error', streamId, error: this.failure(error) })
+      await this.send({ type: 'error', streamId, error: this.failure(error) }, endpoint)
     } catch {
       // A terminal frame that cannot be encoded or written leaves the
       // logical stream ambiguous, so fail the physical generation.
@@ -355,7 +390,7 @@ class RemoteStreamMuxConnection {
    * Queue one frame behind every frame queued before it on this connection.
    * @throws Error synchronously when the frame is not JSON serializable; nothing is queued.
    */
-  private send(message: RemoteStreamServerMessage): Promise<void> {
+  private send(message: RemoteStreamServerMessage, endpoint: string): Promise<void> {
     let text: string
     try {
       text = JSON.stringify(message)
@@ -363,6 +398,13 @@ class RemoteStreamMuxConnection {
       throw new Error('api gateway: Remote stream item is not JSON serializable', { cause })
     }
     const bytes = Buffer.byteLength(text, 'utf8')
+    if (bytes > this.streamFrameBytes) {
+      throw new RemoteError(
+        'gateway/downlink-overflow',
+        `api gateway: Remote stream item exceeds ${String(this.streamFrameBytes)} encoded bytes`,
+        { endpoint },
+      )
+    }
     this.queuedBytes += bytes
     const settled = (): void => {
       this.queuedBytes -= bytes
