@@ -48,6 +48,12 @@ const ATTEMPTS = 5
 const WORKER_TIMEOUT_MS = 60_000
 /** Old-space pressure check, kept independent from normal-heap timing samples. */
 const CONSTRAINED_HEAP_MB = 128
+/**
+ * Cold Web-style open still materializes the complete stored log before activation.
+ * Its gate allows the old space a large fixture needs; the 128 MB walking gate proves
+ * that the same history fits once pages are read through stored windows.
+ */
+const COLD_OPEN_HEAP_MB = 256
 /** Retained old-space growth allowed while the historical log grows fourfold. */
 const RETAINED_HEAP_GROWTH_LIMIT_MB = 8
 /** Minimum retained-heap saving required when the large history's surface release is skipped. */
@@ -69,6 +75,11 @@ const HISTORY_RELEASE_CASE: BenchmarkCase = {
   id: 'session-open/large-event/retained-after-surface-release',
   measures: 'Retained old-space after replacing the non-system surface messages, flushing, and releasing retired bodies for 25- and 100-turn Sessions.',
   affects: 'Keeping a long active Session open after history compaction.',
+}
+const COLD_OPEN_CASE: BenchmarkCase = {
+  id: 'session-open/large-event/cold-open-activation',
+  measures: 'Opening and activating the 100-turn large-event Session through SessionQuery observation plus Agent resume while the observation stays leased, under a 256 MB old-space limit.',
+  affects: 'Opening a long stored Session from the Session list in the Web client.',
 }
 
 const SOURCE_GENERATION_BY_ACCESS = {
@@ -810,5 +821,27 @@ describe('large-history memory gates', () => {
     expect(run.report).toBeUndefined()
     expect(run.exitCode).not.toBe(0)
     expect(fatal.length).toBeGreaterThan(0)
+  })
+
+  it('cold-opens and activates the large Session under the calibrated heap limit', async () => {
+    if (largeSource === undefined) throw new Error('large-event current-format Session source is not prepared')
+    const report = requireReport(
+      await runWorker(await copyCurrent(largeSource), 'agent-resume-observed', COLD_OPEN_HEAP_MB, 120_000),
+      'agent-resume-observed',
+      COLD_OPEN_HEAP_MB,
+    )
+    console.log(JSON.stringify({
+      benchmark: COLD_OPEN_CASE.id,
+      workload: {
+        ...HISTORY_PAGES_SHAPE,
+        events: largeSource.facts.events,
+        logicalBytes: largeSource.facts.logicalBytes,
+        compressedBytes: largeSource.facts.compressedBytes,
+      },
+      heapLimitMb: COLD_OPEN_HEAP_MB,
+      report,
+    }))
+    recordPeakMemory(COLD_OPEN_CASE, { peakRssMb: report.afterGc.peakRssMb })
+    expect(report.events).toBeGreaterThan(0)
   })
 })

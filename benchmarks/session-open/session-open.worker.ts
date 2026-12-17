@@ -1,4 +1,4 @@
-/** Isolated worker for cold Session phase, first-history, and Agent-resume benchmarks. */
+/** Isolated worker for cold Session phase, first-history, Agent-resume, and cold Web-style activation benchmarks. */
 
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { performance } from 'node:perf_hooks'
@@ -41,6 +41,7 @@ export type SessionOpenBenchmarkScenario =
   | 'first-history'
   | 'first-history-encoded'
   | 'agent-resume'
+  | 'agent-resume-observed'
   | 'history-pages'
   | 'history-complete'
   | 'surface-release'
@@ -167,7 +168,7 @@ class SessionBenchmarkHost {
 
   static async create(root: string, scenario: SessionOpenBenchmarkScenario): Promise<SessionBenchmarkHost> {
     const ctx = new Context()
-    const agentScenario = scenario === 'agent-resume'
+    const agentScenario = scenario === 'agent-resume' || scenario === 'agent-resume-observed'
     if (agentScenario) await mountAgentLoopTestDependencies(ctx)
     else {
       await ctx.plugin(PersistedSessionDataService)
@@ -184,7 +185,7 @@ class SessionBenchmarkHost {
         // First-history ends at snapshot delivery; Agent-resume owns live activation and retention.
         observation[Symbol.dispose]()
       })
-    } else if (scenario === 'history-pages' || scenario === 'history-complete') {
+    } else if (scenario === 'history-pages' || scenario === 'history-complete' || scenario === 'agent-resume-observed') {
       new BenchmarkSessionQuery(ctx)
     }
     if (agentScenario) await ctx.plugin(AgentLoop, {})
@@ -245,6 +246,8 @@ class SessionBenchmarkHost {
         return this.measureFirstHistory()
       case 'agent-resume':
         return this.measureAgentResume()
+      case 'agent-resume-observed':
+        return this.measureAgentResumeObserved()
       case 'history-pages':
         return this.measureHistoryPages()
       case 'history-complete':
@@ -309,6 +312,24 @@ class SessionBenchmarkHost {
     this.agentHandle = handle
     this.retained = handle
     return { events: handle.agent.session.seq }
+  }
+
+  private async measureAgentResumeObserved(): Promise<{ readonly events: number }> {
+    const observation = await this.ctx.sessionQuery.observeSession(
+      brandString<SessionId>(SYNTHETIC_SESSION_ID),
+      { projectionMode: 'all' },
+    )
+    try {
+      const handle = await this.ctx.agents.resume({
+        resumeSessionId: brandString<SessionId>(SYNTHETIC_SESSION_ID),
+        agentOptions: { provider: 'bench', model: 'bench' },
+      })
+      this.agentHandle = handle
+      this.retained = handle
+      return { events: handle.agent.session.seq }
+    } finally {
+      observation[Symbol.dispose]()
+    }
   }
 
   private async measureHistoryPages(): Promise<{
@@ -406,13 +427,14 @@ const scenarios: readonly SessionOpenBenchmarkScenario[] = [
   'first-history',
   'first-history-encoded',
   'agent-resume',
+  'agent-resume-observed',
   'history-pages',
   'history-complete',
   'surface-release',
   'surface-retain',
 ]
 if (root === undefined || !scenarios.includes(scenarioValue as SessionOpenBenchmarkScenario)) {
-  throw new Error('usage: session-open.worker.js <root> <phase-migrate|phase-steady|first-history|first-history-encoded|agent-resume|history-pages|history-complete|surface-release|surface-retain>')
+  throw new Error('usage: session-open.worker.js <root> <phase-migrate|phase-steady|first-history|first-history-encoded|agent-resume|agent-resume-observed|history-pages|history-complete|surface-release|surface-retain>')
 }
 const scenario = scenarioValue as SessionOpenBenchmarkScenario
 const host = await SessionBenchmarkHost.create(root, scenario)

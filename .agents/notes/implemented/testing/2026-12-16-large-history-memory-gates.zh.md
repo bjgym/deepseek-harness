@@ -10,11 +10,13 @@ Host 通过有界存储窗口以及按消息数和字节数限定的分页来读
 
 ## 决策
 
-必需的基准测试流水线现在在 [session-open.bench.ts](../../../../benchmarks/session-open/session-open.bench.ts) 中运行两组内存门禁及其对照。用例使用 [session-open.worker.ts](../../../../benchmarks/session-open/session-open.worker.ts) 中编译后的 worker、独立子进程和私有临时根目录；固定夹具在测量之前，由经过审阅的合成 released-v0 生成器通过现有的 Agent-resume 迁移提前生成。计时端点仍由[已归档的 Session-open 性能门禁](../../archived/testing/2026-09-04-session-open-performance-gate.md)负责；这些用例不增加实际耗时预算。
+必需的基准测试流水线现在在 [session-open.bench.ts](../../../../benchmarks/session-open/session-open.bench.ts) 中运行分页遍历、表面释放和冷激活三组内存门禁及其对照。用例使用 [session-open.worker.ts](../../../../benchmarks/session-open/session-open.worker.ts) 中编译后的 worker、独立子进程和私有临时根目录；固定夹具在测量之前，由经过审阅的合成 released-v0 生成器通过现有的 Agent-resume 迁移提前生成。计时端点仍由[已归档的 Session-open 性能门禁](../../archived/testing/2026-09-04-session-open-performance-gate.md)负责；这些用例不增加实际耗时预算。
 
 夹具使用现有 25 轮大事件工作负载，以及轮次数量为其四倍的 100 轮工作负载。25 轮输入包含 6,550 个 released 事件和 38,581,872 个逻辑字节；100 轮输入包含 26,200 个 released 事件和 154,328,799 个逻辑字节。每轮包含一条用户提示和一条助手回复，其中分别有 200 个文本增量和 50 个推理增量，每个增量附加 2,048 个填充字符。迁移到当前格式时增量记录会被合并，因此实测文件分别有 152 和 602 条记录。不使用录制的会话或用户材料。
 
 `history-pages` 从冷存储文件沿生产 `HistoryController.events` 路径读取，使用 `maxMessages: 500`、`{ minMessages: 50, minTurns: 2 }` 的轮次窗口和 `beforeSeq`，一直读到页面报告没有更早事件。它在 `--max-old-space-size=128` 下运行。`history-complete` 为 100 轮副本打开完整的 `SessionQuery.observeSession`，读取所有事件并保留结果；这是旧的完整日志路径，必须在同一堆上限下失败。
+
+`agent-resume-observed` 模拟冷 Web 式打开：它取得完整的 `SessionQuery.observeSession` 租约，在 `AgentRegistry.resume` 激活会话期间一直持有该租约，随后释放。冷 Follow 打开仍会为精确投影基线物化完整存储日志，因此该用例使用 `--max-old-space-size=256`，而不是 128 MB 的分页遍历上限。100 轮夹具的探索性运行在 128 MB 和 160 MB 下以致命堆错误失败，在 192 MB 及以上成功。
 
 `surface-release` 以写模式打开 25 轮和 100 轮副本，恢复并宣布该会话，在表面节点 0 存在 `system/message` 时保留它，用一条用户消息替换剩余表面，等待会话刷新，并用确切的已退休表面序列调用 `releaseRetiredEvents`。`surface-retain` 执行同样的替换和刷新，但跳过释放。保留对照用来表明被释放的事件体在跳过释放时仍会存活。
 
@@ -23,10 +25,10 @@ Host 通过有界存储窗口以及按消息数和字节数限定的分页来读
 | 项 | 内容 |
 |---|---|
 | 工作负载 | 固定的 25 轮和 100 轮合成会话。每个样本把预先准备好的当前格式 zstd JSONL 文件复制到自己的临时根目录。 |
-| 入口路径 | 在纯 Node 下运行的编译后 Host worker。父进程在测量区间之外通过现有 Agent-resume worker 准备当前格式副本。`history-pages` 使用生产 `HistoryController.events` 路径；`history-complete` 使用 Session Query 加完整事件读取；释放用例使用 Session Store 的恢复、进入、宣布、刷新和 `releaseRetiredEvents`。 |
+| 入口路径 | 在纯 Node 下运行的编译后 Host worker。父进程在测量区间之外通过现有 Agent-resume worker 准备当前格式副本。`history-pages` 使用生产 `HistoryController.events` 路径；`history-complete` 使用 Session Query 加完整事件读取；`agent-resume-observed` 在 Agent 恢复激活会话期间持有 Session Query 的 observation；释放用例使用 Session Store 的恢复、进入、宣布、刷新和 `releaseRetiredEvents`。 |
 | 计时 | 这些内存门禁没有实际耗时预算。worker 记录的实际耗时毫秒数只作背景信息。 |
-| 内存 | `history-pages` 要求 128 MB 老生代上限下，从 25 轮到 100 轮遍历的保留堆增长不超过 8 MB。`history-complete` 必须在该上限下失败。`surface-release` 要求普通堆下从 25 轮到 100 轮释放的保留堆增长不超过 8 MB，且 100 轮保留对照必须多保留至少 64 MB 堆。保留堆是整个场景前后的 GC 后堆增量；大尺寸的分页遍历和释放用例还通过 `recordPeakMemory` 报告整个进程的峰值 RSS。 |
-| 完成检查 | 分页遍历返回不止一页，且较大夹具返回更多记录。释放在用例中报告 `released: true`，保留对照报告 `released: false`。完整历史子进程以带致命堆错误信息的非零状态退出，且不超时。 |
+| 内存 | `history-pages` 要求 128 MB 老生代上限下，从 25 轮到 100 轮遍历的保留堆增长不超过 8 MB。`history-complete` 必须在该上限下失败。`agent-resume-observed` 必须在 256 MB 老生代上限下完成 100 轮冷激活。`surface-release` 要求普通堆下从 25 轮到 100 轮释放的保留堆增长不超过 8 MB，且 100 轮保留对照必须多保留至少 64 MB 堆。保留堆是整个场景前后的 GC 后堆增量；大尺寸的分页遍历、释放和冷激活用例还通过 `recordPeakMemory` 报告整个进程的峰值 RSS。 |
+| 完成检查 | 分页遍历返回不止一页，且较大夹具返回更多记录。释放在用例中报告 `released: true`，保留对照报告 `released: false`。完整历史子进程以带致命堆错误信息的非零状态退出，且不超时。冷激活 worker 报告 602 个事件。 |
 | 排除项 | 浏览器和 Client 渲染内存、进程内 Connection 载体、网络和模型延迟、实际性能判断、SQLite，以及不在所测 JSONL 当前格式路径内的 seeded 或非 Zstandard 会话。 |
 
 ## 校准
@@ -43,6 +45,7 @@ Host 通过有界存储窗口以及按消息数和字节数限定的分页来读
 | `surface-release`，25 轮 | 已释放；保留堆 1.0 MB；峰值 RSS 249.1 MB |
 | `surface-release`，100 轮 | 已释放；保留堆 1.1 MB；峰值 RSS 660.8 MB |
 | `surface-retain`，100 轮 | 未释放；保留堆 149.0 MB；峰值 RSS 653.6 MB |
+| `agent-resume-observed`，100 轮，256 MB | 602 个事件；0.37 秒；保留堆 147.8 MB；峰值 RSS 550.7 MB。探索性上限：128 MB 和 160 MB 以致命堆错误失败；192 MB 通过。 |
 
 这些是本地参考测量，不是宿主 CI 测量。负控依赖 Node 在 128 MB 下的老生代行为；如果夹具或运行时发生变化，使完整事件图能够放下，对照会失败，这时必须重新校准夹具，而不是放松通过路径。
 
@@ -53,11 +56,12 @@ Host 通过有界存储窗口以及按消息数和字节数限定的分页来读
 - **继续用 25 轮夹具降低堆上限。** 25 轮完整事件图在 80 MB 老生代下仍然放得下。100 轮夹具使完整事件图超过固定的 128 MB 上限，而单页读取扫描的存储窗口仍然很小。
 - **使用包内 `.perf.ts` 诊断。** 诊断能说明问题，但不会加入必需的流水线，也不能阻止回退。基准测试目录已经拥有合成会话夹具、编译后 worker、私有根目录和受限堆运行器。
 - **在每个被测 worker 内生成夹具。** 迁移和当前格式准备会被计入内存端点，并与被测读取共享受限堆。父进程只准备一次源，并在子进程启动前复制它。
+- **用 128 MB 分页遍历上限来约束冷激活。** 暂时拒绝：冷 Follow 打开仍需要完整组装日志来得到精确投影基线，在该夹具上低于 192 MB 会失败。256 MB 门禁约束这一已知开销；128 MB 分页遍历独立保持工作集性质。
 
 ## 后果
 
 必需的流水线现在除了冷打开和首次历史，还会检查历史分页和表面释放。在参考机器上，新的内存测试连同 25 轮和 100 轮源的迁移共约 26 秒；100 轮 worker 在分页读取时还会提高峰值 RSS。内存受限的流水线必须在通常的 4 GiB 和 8 GiB 上限内容纳这些样本。
 
-门禁覆盖 Host 的 JSONL 当前格式、未 seeded 的会话路径，也包括表面替换必须保留的系统提示。它们不覆盖浏览器内存、进程内 Connection 载体、SQLite，或没有释放能力的存储后端。保留堆测量包含基准 worker 中已挂载的 Host 投影状态，因此随历史增长的状态也计入同一上限。
+门禁覆盖 Host 的 JSONL 当前格式、未 seeded 的会话路径，也包括表面替换必须保留的系统提示。它们不覆盖浏览器内存、进程内 Connection 载体、SQLite，或没有释放能力的存储后端。保留堆测量包含基准 worker 中已挂载的 Host 投影状态，因此随历史增长的状态也计入同一上限。冷激活仍会为精确投影基线保留完整 observation，因此 256 MB 用例是对这一延期路径的回退边界，不是冷打开只需工作集的证明；只有分页遍历和释放后的保留在 128 MB 上限下运行。
 
 通过的分页遍历表明，完整事件图无法放下的堆上限下所有页仍然可以交付。完整历史对照预期失败；如果未来某次更改让它通过，那是夹具校准的信号，而不是放松分页遍历上限的理由。服务、fork、回放和投影测试仍然是功能正确性的依据；基准只检查完成情况、页和记录数量、释放结果以及保留内存。
