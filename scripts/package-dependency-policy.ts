@@ -98,8 +98,8 @@ const SAFE_HOST_DEPENDENCY_EXPORTS = {
   // Messages and assembled blocks are plain data. Each caller owns its assembler.
   '@deepseek-ai/dsh-llm': ['BlockAssembler', 'callConfigEquals', 'createUserMessage'],
   '@deepseek-ai/dsh-session-format': ['sessionFormatLogFilename'],
-  // A string constant: the error code a kernel read reports for an unregistered state key.
-  '@deepseek-ai/dsh-session-data': ['SESSION_STATE_UNREGISTERED'],
+  // String constants: the error codes a kernel read reports for an unregistered state key or a released event body.
+  '@deepseek-ai/dsh-session-data': ['SESSION_STATE_UNREGISTERED', 'SESSION_EVENT_UNAVAILABLE'],
   '@deepseek-ai/dsh-storage-domain': ['defineDomain'],
   '@deepseek-ai/dsh-timeout': ['MAX_TIMER_DELAY_MS'],
   // Both operate only on the caller's subprocess service and handle; the module memoizes only the binary path.

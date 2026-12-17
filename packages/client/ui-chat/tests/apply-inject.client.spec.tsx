@@ -133,8 +133,13 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
 
   const chatViewApi = (reference: SessionReference) => {
     const id = reference.sessionId
-    const entry = runtime.slots.entries('conversation.view')[0]!
-    const instance = runtime.storeOf('conversation.view', reference) as ChatInstance
+    // Chat-specific inject behavior needs the target active; Summary no longer
+    // activates it as the default View.
+    runtime.ctx.uiConversation.binding(reference.binding).activate('chat')
+    const entry = runtime.slots.entries('conversation.view').find(row => row.options.id === 'chat')!
+    // Summary now precedes Chat on the slot ledger; both Chat entries share the
+    // same Chat store, so the Flow entry resolves that instance.
+    const instance = runtime.storeOf('conversation.chat.flow', reference) as ChatInstance
     const injected = (entry.inject as unknown as (
       sessionId: SessionId,
       actions: ChatActions,
@@ -455,7 +460,7 @@ describe('Chat inject API', () => {
   it('keeps Chat available while the optional tab registry appears and leaves', async () => {
     const b = await bench(undefined, false)
     try {
-      expect(b.runtime.slots.entries('conversation.view')).toHaveLength(1)
+      expect(b.runtime.slots.entries('conversation.view')).toHaveLength(2)
       expect(b.runtime.slots.entries('settings.general.group.interaction.item').some(row => row.options.id === 'link-opening')).toBe(false)
       const registry = await b.runtime.mount({
         apply(ctx) { ctx.provide('sidebarRightTabs', b.sidebarRightTabs as never) },
@@ -465,7 +470,7 @@ describe('Chat inject API', () => {
       })
       await registry.dispose()
       expect(b.runtime.slots.entries('settings.general.group.interaction.item').some(row => row.options.id === 'link-opening')).toBe(false)
-      expect(b.runtime.slots.entries('conversation.view')).toHaveLength(1)
+      expect(b.runtime.slots.entries('conversation.view')).toHaveLength(2)
     } finally {
       await b.runtime.dispose()
     }
@@ -588,7 +593,7 @@ describe('Chat inject API', () => {
 
   it('fails loud when a Chat View inject resolves no Session', async () => {
     const b = await bench()
-    const entry = b.runtime.slots.entries('conversation.view')[0]!
+    const entry = b.runtime.slots.entries('conversation.view').find(row => row.options.id === 'chat')!
     const injectView = entry.inject as unknown as (
       sessionId: SessionId,
       actions: ChatActions,

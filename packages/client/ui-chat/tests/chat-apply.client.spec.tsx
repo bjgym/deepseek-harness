@@ -106,7 +106,9 @@ async function bench() {
 }
 
 function storeOf(runtime: SlotTestRuntime, key: 'conversation.session' | 'conversation.session.header' | 'conversation.view') {
-  return (runtime.slots.entries(key)[0] as { store?: unknown } | undefined)?.store
+  const entries = runtime.slots.entries(key)
+  const entry = key === 'conversation.view' ? entries.find(row => row.options.id === 'chat') : entries[0]
+  return (entry as { store?: unknown } | undefined)?.store
 }
 
 describe('Chat apply wiring', () => {
@@ -146,8 +148,8 @@ describe('Chat apply wiring', () => {
   it('contributes Chat View, node renderers, and stats', async () => {
     const b = await bench()
     const views = b.runtime.slots.entries('conversation.view')
-    expect(views.map(row => row.options.id)).toEqual(['chat'])
-    expect(resolveSlotLabel(views[0]?.options.label)).toBe('对话')
+    expect(views.map(row => row.options.id)).toEqual(['summary', 'chat'])
+    expect(views.map(row => resolveSlotLabel(row.options.label))).toEqual(['摘要', '对话'])
     expect(b.runtime.slots.spec('conversation.chat.node'))
       .toMatchObject({ kind: 'keyed', scope: 'session' })
     expect(b.runtime.slots.entries('conversation.composer.dock').map(row => row.options.id))
@@ -171,7 +173,7 @@ describe('Chat apply wiring', () => {
     onTestFinished(() => b.runtime.dispose())
     b.runtime.renderRoot()
     expect(b.runtime.slots.spec('conversation.chat.flow')).toMatchObject({ kind: 'single', scope: 'session' })
-    const view = b.runtime.slots.entries('conversation.view')[0]
+    const view = b.runtime.slots.entries('conversation.view').find(row => row.options.id === 'chat')
     const flow = b.runtime.slots.entries('conversation.chat.flow')[0]
     const assistant = b.runtime.slots.entries('conversation.chat.node').find(entry => entry.options.key === 'assistant-step')
     const user = b.runtime.slots.entries('conversation.chat.node').find(entry => entry.options.key === 'user')

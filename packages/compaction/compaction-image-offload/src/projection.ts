@@ -45,7 +45,6 @@ export const imageOffloadProjection: SessionMessageProjection<'image/offload'> =
       throw new Error('image/offload: data must contain a nonempty targets array')
     }
     const messages = new Map<SessionSeq, Message>()
-    const nodes = new Set(context.nodes)
     for (const target of data['targets'] as unknown[]) {
       if (!isRecord(target) || Object.keys(target).length !== 2 || !isIndex(target['seq'])
         || !Array.isArray(target['imageIndexes']) || target['imageIndexes'].length === 0) {
@@ -53,9 +52,9 @@ export const imageOffloadProjection: SessionMessageProjection<'image/offload'> =
       }
       const seq = target['seq']
       if (messages.has(seq)) throw new Error(`image/offload: duplicate target seq ${seq}`)
-      if (!nodes.has(seq)) throw new Error(`image/offload: target seq ${seq} is not a current surface node`)
-      const source = context.events[seq - context.baseSeq]
-      if (source?.type !== 'user/message' && source?.type !== 'tool/result') {
+      const source = context.eventAt(seq)
+      if (source === undefined) throw new Error(`image/offload: target seq ${seq} is not a current surface node`)
+      if (source.type !== 'user/message' && source.type !== 'tool/result') {
         throw new Error(`image/offload: target seq ${seq} must be user/message or tool/result`)
       }
       let previous = -1

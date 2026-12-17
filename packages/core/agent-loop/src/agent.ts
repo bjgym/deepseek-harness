@@ -38,7 +38,7 @@ import { ToolBatchExecutionError } from '@deepseek-ai/dsh-tools'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import type { Context } from '@deepseek-ai/cordis'
 import { ReactLoopInbox, type InboxProjectionState } from './inbox.ts'
-import { RuntimeContextProjection } from './runtime-context.ts'
+import { RuntimeContextProjection, type RuntimeContextProjectionState } from './runtime-context.ts'
 import { AssistantStreamAttempt } from './assistant-stream.ts'
 
 /** Projected facts consumed by this driver; registration stays with the factory. */
@@ -47,6 +47,8 @@ interface LoopProjections {
   readonly modelSelection: () => ModelSelectionProjectionState
   /** Current queued and claimed input. */
   readonly inbox: () => InboxProjectionState
+  /** Current runtime-context snapshot state for this Session. */
+  readonly runtimeContext: () => RuntimeContextProjectionState
 }
 
 type Phase =
@@ -148,7 +150,7 @@ export class ReactLoopAgent implements Agent {
     this.model = new AgentModel(projections.modelSelection, session, options)
     this.inbox = new ReactLoopInbox(projections.inbox, session, this.dispatch)
     this.phase = { kind: 'idle', lastTurn }
-    this.runtimeContext = new RuntimeContextProjection(this.ctx, session)
+    this.runtimeContext = new RuntimeContextProjection(projections.runtimeContext)
   }
 
   get status(): AgentStatus {

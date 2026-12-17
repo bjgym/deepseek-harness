@@ -8,7 +8,7 @@
 
 import { Context, Service } from '@deepseek-ai/cordis'
 import type { SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
-import type { SessionHandle, SessionAccess } from './handle.ts'
+import type { SessionHandle, SessionAccess, SessionReadWindow } from './handle.ts'
 import type { SessionLocation } from './errors.ts'
 import type { SessionPersistenceRevision } from './revision.ts'
 
@@ -22,6 +22,7 @@ export type {
   SessionHandleFlushOptions,
   SessionHandleReadOptions,
   SessionHandleReadResult,
+  SessionReadWindow,
 } from './handle.ts'
 export {
   SessionAlreadyExistsError,
@@ -31,6 +32,7 @@ export {
   SessionOwnershipLostError,
   SessionPersistenceCorruptionError,
   SessionPersistenceNotFoundError,
+  SessionReadWindowUnavailableError,
   SessionReadOnlyError,
   sessionFormatVersionRefusal,
 } from './errors.ts'
@@ -195,6 +197,27 @@ export abstract class SessionPersistence extends Service {
    * @throws {SessionAlreadyOwnedError} for `write` when ownership is taken.
    */
   abstract open(id: SessionId, access: SessionAccess, options?: SessionPersistenceOpenOptions): Promise<SessionHandle>
+
+  /**
+   * Open a read-only window over one stored Session's history, pinned to its
+   * header, inherited cut, and event count. A backend that cannot serve the
+   * requested Session from bounded reads returns `undefined`; callers use the
+   * existing `stat` and complete-observation paths for availability and
+   * unsupported representations. The default implementation advertises no
+   * bounded-read capability. With an active writer, a provider may pin only the
+   * prefix it has stored at open; accepted events not yet stored are excluded.
+   * @param id - stored Session identity.
+   * @param options - optional cancellation.
+   * @returns a pinned window, or `undefined` when bounded reads are unavailable.
+   */
+  openReadWindow(
+    id: SessionId,
+    options?: SessionPersistenceOpenOptions,
+  ): Promise<SessionReadWindow | undefined> {
+    void id
+    void options
+    return Promise.resolve(undefined)
+  }
 
   /**
    * Flush every active write handle owned by this service instance in one

@@ -58,7 +58,7 @@ kind: "package-reference"
 
 ### 读取标题
 
-`get(session)` 通过仅供 host 使用的 `titleSnapshot` 投影从活跃或回放会话读取折叠出的最新标题，`foldSessionTitle(events)` 是对日志的纯折叠。服务要求 `ctx.sessionProjections` 并注册三个单元：客户端可见的 `title` 单元（供客户端列表行使用的已接受标题字符串）、仅供 host 使用的 `titleInput` 单元——后者折叠第一条与最新一条合格消息及其计数，使调度与回退读取通过 `stateOf()` 达到 O(1)——以及仅供 host 使用的 `titleSnapshot` 单元：它保持最新的不可变快照，并在无关事件上复用同一状态引用，使读取无需复制会话日志；某次提供方生成所需的完整合格前缀，则会在执行时从会话日志中扫描取得。显式 `refresh(session)` 在需要时物化回退，然后对当前符合条件的消息显式运行已注册提供方。
+`get(session)` 通过仅供 host 使用的 `titleSnapshot` 投影从活跃或回放会话读取折叠出的最新标题，`foldSessionTitle(events)` 是对日志的纯折叠。服务要求 `ctx.sessionProjections` 并注册三个单元：客户端可见的 `title` 单元（供客户端列表行使用的已接受标题字符串）、仅供 host 使用的 `titleInput` 单元——后者折叠第一条与最新一条合格消息及其计数，使调度与回退读取通过 `stateOf()` 达到 O(1)——以及仅供 host 使用的 `titleSnapshot` 单元：它保持最新的不可变快照，并在无关事件上复用同一状态引用，使读取无需复制会话日志。某次提供方生成会在执行时通过 `Session.readEvents` 读取到调度水位为止的合格消息前缀，因此被存储覆盖的已释放事件体仍会进入生成，当前标题则取自 `titleSnapshot` 投影。显式 `refresh(session)` 在需要时物化回退，然后对当前符合条件的消息显式运行已注册提供方。
 
 ### 失败与恢复
 

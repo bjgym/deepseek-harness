@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`dsh-session-data-persisted` 让 agent（智能体）创建新 Session、以写入方式恢复已存储 Session、以快照方式读取已存储 Session，并以完整继承日志启动 fork 子会话。每个打开的 Session 都把事件保留在内存中，由已挂载的会话持久化后端存储。没有后端时，创建的 Session 仅留在内存中，每次打开都报告 `SessionPersistenceNotFoundError`。每个创建或恢复 agent 的组合都应选择本包；随产品交付的 base 与 SDK bundle 会挂载它。主要代价是每个打开的 Session 在内存中持有一份完整日志。
+`dsh-session-data-persisted` 让 agent（智能体）创建新 Session、以写入方式恢复已存储 Session、以快照方式读取已存储 Session，并以完整继承日志启动 fork 子会话。每个打开的 Session 初始把事件保留在内存中，由已挂载的会话持久化后端存储。可写数据可在有限已存前缀覆盖事件体后释放它们；之后由存储支撑的范围读取提供被释放的事件。没有后端时，创建的 Session 仅留在内存中，每次打开都报告 `SessionPersistenceNotFoundError`。每个创建或恢复 agent 的组合都应选择本包；随产品交付的 base 与 SDK bundle 会挂载它。
 
 ## 目录
 
@@ -51,6 +51,8 @@ kind: "package-reference"
 
 `open(id, { mode: 'write' })` 获取后端写句柄，读取完整的已存储日志，并用合成结束事件关闭中断的最后一轮。它在返回前存储这些结束事件，因此返回的数据已与存储一致。数据在 `close()` 前拥有该句柄；`close()` 是幂等的，`flush()` 与 `close()` 按调用顺序运行，因此失败的 flush 不会阻塞之后的 close。读取或修复失败会释放句柄，并以原始错误拒绝。
 
+在已挂载后端上创建或打开的可写数据绑定该后端实例，并暴露 `releaseEvents(seqs)`。它会为 Session 打开有界读取窗口，仅当窗口的已存前缀覆盖每个所请求的常驻事件体时才释放它们。调用方必须已经确认当前 surface 与在途工作不持有这些序列。被释放的事件体仍可通过 `readEvents` 读取，`close()` 之后只要绑定的后端仍可服务也如此；`eventAt` 与 `snapshotEvents` 对它们抛出 `SESSION_EVENT_UNAVAILABLE`。释放后数据把 `allEventsResident` 报告为 false，需要这些事件体的状态 cell 会报告 `SESSION_STATE_HISTORY_UNAVAILABLE`。不支持的表示会保留所有事件体并报告 `false`。
+
 `open(id, { mode: 'read' })` 读取完整的已存储日志，在返回前释放读句柄，并把中断轮次的结束事件仅保留在内存中；读取方从不写入存储。结果是只读快照（`ReadonlyPersistedSessionData`），其 `persistedEventCount` 只统计已存储事件，其 `append` 以 `SESSION_DATA_READONLY` 拒绝。未通过 Session 校验的已存储日志以 `SESSION_DATA_CORRUPT` 拒绝，并携带校验消息与原因。挂载了 `ctx.sessionProjectionCache` 时，读打开会用身份与所打开数据匹配的行（`checkpointRowsFor`）播种该数据的 State Map，并把每个播种的 key 折叠到日志末尾以校验其行；被已注册的 `stateVersion`、`stateSchema` 或转移函数拒绝的行会被丢弃，该 key 在首次读取时从 `init` 折叠。打开绝不因某一行而抛错。`getStatesFromCache(header, keys?, options?)` 解码缓存为某个 header 接受的行（`checkpointRowsForHeader`），不运行转移函数、不打开日志；`options.acceptLowerFormatVersion: true` 也接受更低 Session 格式版本写下的记录，更高的永远不接受。
 
 没有挂载后端或后端报告 Session 不存在时，两种模式都以 `dsh-session-persistence` 的 `SessionPersistenceNotFoundError` 拒绝。后端抛出的错误原样传出。
@@ -59,7 +61,7 @@ kind: "package-reference"
 
 创建和打开得到的数据，无论可写还是只读，都在整个生命周期内绑定创建或打开它的那个 `sessionData` 服务实例，之后挂载的服务永远不会接管这份数据。`fork` 经该绑定服务的 `create` 进入，子数据绑定同一个实例。实例随其插件卸载或 restart 而过期：此后 `create` 与 `open` 在触及存储之前就以 `SESSION_DATA_SERVICE_UNAVAILABLE` 拒绝，因此绑定过期实例的数据的 fork 会被拒绝且不写入任何存储，正如该 Session 的持久化已损坏时那样；要再次 fork 旧 Session，通过当前服务重新打开它即可。检查先于存储，因此已写入存储的内容永远不会缺少它的数据。状态读取经基类服务持有的 State Map：对本服务的任意数据调用 `getState(key)` 读取已注册 key 的 cell，读打开可能已从投影缓存播种了它。
 
-`fork(childId, { at, meta })` 通过绑定的 `sessionData` 服务的 `create` 创建可写的子数据，以本 Session 为父来源，以事件 `[0..at]` 为继承前缀。对只读数据，当 `persistedEventCount` 小于 `at + 1` 时，共享的父前缀止于 `persistedEventCount`，因此内存中的结束事件不会被共享。`at` 不是该数据的事件时，fork 以 `SessionForkError`（错误码 `INVALID_BOUNDARY`）拒绝；绑定的服务已过期时，在触及存储之前以 `SESSION_DATA_SERVICE_UNAVAILABLE` 拒绝。
+`fork(childId, { at, meta })` 通过绑定的 `sessionData` 服务的 `create` 创建可写的子数据，以本 Session 为父来源，以事件 `[0..at]` 为继承前缀。它通过数据的有界范围读取获取所需源前缀，因此被已存前缀覆盖的已释放事件体仍会进入子日志。对只读数据，当 `persistedEventCount` 小于 `at + 1` 时，共享的父前缀止于 `persistedEventCount`，因此内存中的结束事件不会被共享。`at` 不是该数据的事件时，fork 以 `SessionForkError`（错误码 `INVALID_BOUNDARY`）拒绝；绑定的服务已过期时，在触及存储之前以 `SESSION_DATA_SERVICE_UNAVAILABLE` 拒绝。
 
 -----
 
@@ -82,7 +84,7 @@ kind: "package-reference"
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | 插件入口：`PersistedSessionDataService`、创建与两种打开模式 |
-| [`src/data.ts`](src/data.ts) | `ReadonlyPersistedSessionData` 及其可写子类 `PersistedSessionData`：内存日志，支持 fork，带一个可选的自有写句柄，按序 flush 与 close |
+| [`src/data.ts`](src/data.ts) | `ReadonlyPersistedSessionData` 及其可写子类 `PersistedSessionData`：内存日志，支持 fork、存储支撑的释放与范围读取，以及可选的自有写句柄和按序 flush 与 close |
 
 </details>
 

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Memory pressure",
+    "description": "Monitors the Host V8 heap and announces soft memory-pressure transitions to other services."
+  }
+}

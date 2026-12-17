@@ -7,6 +7,8 @@
  */
 
 import type { Message, ToolSchema } from '@deepseek-ai/dsh-llm'
+import { HarnessError } from '@deepseek-ai/dsh-error'
+import { SESSION_EVENT_UNAVAILABLE } from '@deepseek-ai/dsh-session-data'
 import {
   assertSourceEventReferences,
   deriveEventMessage,
@@ -26,6 +28,10 @@ import type {
   SurfaceOp,
   SystemSurfaceNode,
 } from '@deepseek-ai/dsh-session'
+
+function eventUnavailable(seq: SessionSeq): never {
+  throw new HarnessError(`session surface requires event seq ${seq}, which is no longer resident`, SESSION_EVENT_UNAVAILABLE)
+}
 
 /** Whether a payload field is a JSON object rather than an array or scalar. */
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -186,28 +192,27 @@ function planSurfaceEvent(
   state: SurfaceFoldState,
   event: SessionEvent,
   expectedSeq: SessionSeq,
-  events: readonly SessionEvent[],
-  baseSeq: SessionLogOffset,
+  read: (seq: number) => SessionEvent | undefined,
   projections: readonly SessionMessageProjection[],
-  candidates?: readonly SessionEvent[],
 ): SurfacePlan | undefined {
   if (event.seq !== expectedSeq) {
     throw new Error(`session event seq ${event.seq} is not contiguous; expected ${expectedSeq}`)
   }
   const surfaceOp = validateSurfaceMetadata(event)
-  const read = (seq: number): SessionEvent | undefined => {
-    const index = seq - baseSeq
-    return index < events.length ? events[index] : candidates?.[index - events.length]
-  }
   assertDeveloperHeader(event, read)
   const projection = projections.find(item => item.type === event.type)
   if (projection !== undefined) {
-    let projectionEvents: readonly SessionEvent[] | undefined
+    let nodeSet: Set<SessionSeq> | undefined
     return { kind: 'project', projection, messages: projection.project(event, {
       nodes: state.nodes,
-      get events() { return candidates === undefined ? events : (projectionEvents ??= [...events, ...candidates]) },
-      baseSeq,
       messages: state.projectedMessages,
+      eventAt(seq) {
+        nodeSet ??= new Set(state.nodes)
+        if (!nodeSet.has(seq)) return undefined
+        const source = read(seq)
+        if (source === undefined) eventUnavailable(seq)
+        return source
+      },
     }) }
   }
   if (MESSAGE_PROJECTION_EVENT_TYPES.has(event.type)) {
@@ -230,16 +235,27 @@ function planSurfaceEvent(
   }
 }
 
+/** Resolve one event from a committed log or a validated pending batch. */
+function createEventReader(
+  events: readonly (SessionEvent | undefined)[],
+  baseSeq: SessionLogOffset,
+  candidates?: readonly SessionEvent[],
+): (seq: number) => SessionEvent | undefined {
+  return (seq) => {
+    const index = seq - baseSeq
+    return index < events.length ? events[index] : candidates?.[index - events.length]
+  }
+}
+
 /** Apply one event and return replacement metadata only when one occurred. */
 function applySurfaceEvent(
   state: SurfaceFoldState,
   event: SessionEvent,
   expectedSeq: SessionSeq,
-  events: readonly SessionEvent[],
-  baseSeq: SessionLogOffset,
+  read: (seq: number) => SessionEvent | undefined,
   projections: readonly SessionMessageProjection[],
 ): SurfaceFoldReplacement | undefined {
-  const plan = planSurfaceEvent(state, event, expectedSeq, events, baseSeq, projections)
+  const plan = planSurfaceEvent(state, event, expectedSeq, read, projections)
   return applySurfacePlan(state, plan)
 }
 
@@ -251,6 +267,7 @@ function applySurfacePlan(
   if (plan?.kind === 'append') {
     state.nodes.push(plan.seq)
   } else if (plan?.kind === 'replace') {
+    for (const seq of plan.shadowedSeqs) state.projectedMessages.delete(seq)
     state.nodes.splice(plan.startIdx, plan.endIdx - plan.startIdx + 1, plan.seq)
     state.replaceGeneration += 1
     state.contentGeneration += 1
@@ -278,18 +295,58 @@ function applySurfacePlan(
 export function foldSurface(events: readonly SessionEvent[], projections: readonly SessionMessageProjection[] = []): SurfaceFoldResult {
   const state = createFoldState()
   const replacements: SurfaceFoldReplacement[] = []
+  const read = createEventReader(events, SessionLogOffset(0))
   for (const [index, event] of events.entries()) {
     const replacement = applySurfaceEvent(
       state,
       event,
       SessionSeq(index),
-      events,
-      SessionLogOffset(0),
+      read,
       projections,
     )
     if (replacement !== undefined) replacements.push(replacement)
   }
   return { nodes: [...state.nodes], replacements, projectedMessages: new Map(state.projectedMessages) }
+}
+
+/**
+ * Incremental surface validator for a complete log read in bounded chunks.
+ * It retains only the current surface event bodies and request headers; older
+ * non-surface history is dropped after validation.
+ */
+export class StreamingSurfaceValidator {
+  private readonly state = createFoldState()
+  private readonly surfaceEvents = new Map<SessionSeq, SessionEvent>()
+  private readonly headers = new Map<SessionSeq, SessionEvent>()
+  private nextSeq = 0
+
+  /**
+   * @param projections - message definitions required by the stored log.
+   */
+  constructor(private readonly projections: readonly SessionMessageProjection[] = []) {}
+
+  /**
+   * Validate one event at the next sequence and advance the retained surface.
+   * @param event - next committed event in the stored log.
+   * @throws when the sequence, surface metadata, missing message projection, or replacement rules fail.
+   */
+  validate(event: SessionEvent): void {
+    const expectedSeq = SessionSeq(this.nextSeq)
+    const read = (seq: number): SessionEvent | undefined => {
+      const key = SessionSeq(seq)
+      return this.surfaceEvents.get(key) ?? this.headers.get(key)
+    }
+    const plan = planSurfaceEvent(this.state, event, expectedSeq, read, this.projections)
+    applySurfacePlan(this.state, plan)
+    if (event.type === 'request/header') this.headers.set(event.seq, event)
+    if (plan?.kind === 'append') {
+      this.surfaceEvents.set(event.seq, event)
+    } else if (plan?.kind === 'replace') {
+      for (const seq of plan.shadowedSeqs) this.surfaceEvents.delete(seq)
+      this.surfaceEvents.set(event.seq, event)
+    }
+    this.nextSeq += 1
+  }
 }
 
 /** Incremental ordered surface view and append-boundary validator. */
@@ -307,11 +364,28 @@ export class SurfaceManager implements SessionSurface {
    * @param projections - live borrowed definitions; removing a used definition invalidates further reads.
    */
   constructor(
-    private log: readonly SessionEvent[],
+    private log: readonly (SessionEvent | undefined)[],
     private readonly baseSeq: SessionLogOffset = SessionLogOffset(0),
     private readonly projections: readonly SessionMessageProjection[] = [],
   ) {
     this._lastProcessedSeq = baseSeq === 0 ? -1 : SessionSeq(baseSeq - 1)
+  }
+
+  /**
+   * Validate every event already in the log through the surface. Session
+   * construction uses this when the data shares its live event array instead
+   * of replaying into a separate log.
+   * @throws when an event violates its transition, using the seed replay index.
+   */
+  assertComplete(): void {
+    try {
+      this._assertProjections()
+      if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1) this._processDelta()
+    } catch (error: unknown) {
+      if (error instanceof HarnessError && error.code === SESSION_EVENT_UNAVAILABLE) throw error
+      const index = this._lastProcessedSeq + 1 - this.baseSeq
+      throw /* plain-error: seed surface validation reports the invalid event index. */ new Error(`invalid seed event at index ${index}: ${error instanceof Error ? error.message : 'invalid surface metadata'}`)
+    }
   }
 
   /**
@@ -325,7 +399,13 @@ export class SurfaceManager implements SessionSurface {
     this._pendingPlan = {
       event,
       expectedSeq,
-      plan: planSurfaceEvent(this._state, event, expectedSeq, this.log, this.baseSeq, this.projections),
+      plan: planSurfaceEvent(
+        this._state,
+        event,
+        expectedSeq,
+        createEventReader(this.log, this.baseSeq),
+        this.projections,
+      ),
     }
   }
 
@@ -338,10 +418,11 @@ export class SurfaceManager implements SessionSurface {
     this._assertProjections()
     if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1) this._processDelta()
     const lastProcessedSeq = SessionSeq(this.baseSeq + this.log.length + events.length - 1)
+    const read = createEventReader(this.log, this.baseSeq, events)
     if (events.every(event => (event.surfaceOp === undefined || event.surfaceOp === 'append')
       && !this.projections.some(projection => projection.type === event.type))) {
       const plans = events.map((event, index) => planSurfaceEvent(
-        this._state, event, SessionSeq(this.baseSeq + this.log.length + index), this.log, this.baseSeq, this.projections, events,
+        this._state, event, SessionSeq(this.baseSeq + this.log.length + index), read, this.projections,
       ))
       return () => {
         for (const plan of plans) applySurfacePlan(this._state, plan)
@@ -357,7 +438,7 @@ export class SurfaceManager implements SessionSurface {
     }
     const plans = events.map((event, index) => {
       const plan = planSurfaceEvent(
-        state, event, SessionSeq(this.baseSeq + this.log.length + index), this.log, this.baseSeq, this.projections, events,
+        state, event, SessionSeq(this.baseSeq + this.log.length + index), read, this.projections,
       )
       applySurfacePlan(state, plan)
       return plan
@@ -406,7 +487,8 @@ export class SurfaceManager implements SessionSurface {
     const systems: SystemSurfaceNode[] = []
     for (const seq of this.nodes) {
       const event = this.log[seq - this.baseSeq]
-      if (event?.type === 'system/message') systems.push({ seq, isEmpty: event.data.message.content.length === 0 })
+      if (event === undefined) eventUnavailable(seq)
+      if (event.type === 'system/message') systems.push({ seq, isEmpty: event.data.message.content.length === 0 })
     }
     return systems
   }
@@ -414,15 +496,16 @@ export class SurfaceManager implements SessionSurface {
   /** Fold events appended since the previous access. */
   private _processDelta(): void {
     const tailSeq = this.baseSeq + this.log.length - 1
+    const read = createEventReader(this.log, this.baseSeq)
     for (let seq = this._lastProcessedSeq + 1; seq <= tailSeq; seq++) {
       const index = seq - this.baseSeq
-      // oxlint-disable-next-line typescript/no-non-null-assertion -- bounded by the loop condition
-      const event = this.log[index]!
+      const event = this.log[index]
+      if (event === undefined) eventUnavailable(SessionSeq(seq))
       const pending = this._pendingPlan
       if (pending?.event === event && pending.expectedSeq === seq) {
         applySurfacePlan(this._state, pending.plan)
       } else {
-        applySurfaceEvent(this._state, event, SessionSeq(seq), this.log, this.baseSeq, this.projections)
+        applySurfaceEvent(this._state, event, SessionSeq(seq), read, this.projections)
       }
       if (pending !== undefined && pending.expectedSeq <= seq) this._pendingPlan = undefined
       this._lastProcessedSeq = SessionSeq(seq)

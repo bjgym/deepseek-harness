@@ -1,4 +1,4 @@
-/** Busy-Enter preference stored in the Host user-settings document. */
+/** Conversation preferences stored in the Host user-settings document. */
 
 import z from '@deepseek-ai/schemastery'
 
@@ -17,15 +17,24 @@ export type BusyEnterBehavior = typeof BUSY_ENTER_BEHAVIORS[number]
 /** Default preserves Enter-as-Queue for running conversations. */
 export const DEFAULT_BUSY_ENTER_BEHAVIOR: BusyEnterBehavior = 'queue'
 
+/** Field naming the View a Session opens in when it has no stored selection. */
+export const DEFAULT_VIEW_FIELD = 'defaultView'
+
+/** Shipped default View; Summary renders the projection overview before detail. */
+export const DEFAULT_VIEW_ID = 'summary'
+
 /** Durable conversation section shared by the Host schema and the browser scope. */
 export interface ConversationSettings {
-  /** Delivery mode for plain Enter while the addressed agent is busy. */
+  /** Delivery mode for plain Enter while an agent is busy. */
   busyEnter: BusyEnterBehavior
+  /** Registered View id opened for a Session without a stored selection. */
+  defaultView: string
 }
 
 /** Durable conversation schema; also the wire envelope the browser scope validates against. */
 export const ConversationSettingsFields = {
   [BUSY_ENTER_FIELD]: z.union([...BUSY_ENTER_BEHAVIORS]).default(DEFAULT_BUSY_ENTER_BEHAVIOR),
+  [DEFAULT_VIEW_FIELD]: z.string().pattern(/\S/u).default(DEFAULT_VIEW_ID),
 }
 
 /** Schema for shared configuration values. */

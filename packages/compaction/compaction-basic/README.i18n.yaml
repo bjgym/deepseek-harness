@@ -36,17 +36,17 @@
   en: 4c5067e4c57ca708
   zh: 1c0e70319b9b2112
 /deepseek-ai-dsh-compaction-basic/use-this-package/trimming-oversized-tool-outputs:
-  en: 1d6a74c0dc874dc8
-  zh: bcfa95549308c030
+  en: 1631686f4b4a1373
+  zh: 2d279e537756768a
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation:
   en: deb655b3b1860576
   zh: 79f56e41a9dfe01f
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/design-philosophy:
-  en: ed2d43610d4eaa83
-  zh: b46a1eaad396cdd7
+  en: b4b7c63c007e21d3
+  zh: 6c8f959200dc92b5
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/automatic-triggers-and-overflow-recovery:
-  en: 7691e9fb29065878
-  zh: ccfa41e63d1d2100
+  en: 19ae08da3d39ab7c
+  zh: 2698a69833dd8857
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/summarization-mechanics:
   en: 27dc309a746796b9
   zh: 296de2eec3e992e5
@@ -57,8 +57,8 @@
   en: 313e019b1a9f8aa8
   zh: 3c75d11b02adb693
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/source-map:
-  en: 03784273b57e140b
-  zh: 8b699b5366452d9e
+  en: d7a07c7f687f77ea
+  zh: 1efbf943d6c59a78
 /deepseek-ai-dsh-compaction-basic/further-exploration:
   en: 84b5b81eb9b5965d
   zh: 7000af0fa502fcc1

@@ -147,7 +147,9 @@ export class SessionTelemetryCoordinator {
    * runs during this call, so an on-demand caller retains no copied records
    * before requesting capture and uses the policy mounted at that time.
    * Backend and policy failures remain contained per event and do not starve
-   * later events in the same replay.
+   * later events in the same replay. A history read that can no longer serve
+   * released event bodies is contained with a warning and leaves the handoff
+   * cursor unchanged.
    * @param session - session whose current canonical-log prefix may be handed over.
    * @param throughSeq - optional last sequence included in this capture.
    */
@@ -157,8 +159,15 @@ export class SessionTelemetryCoordinator {
       ?? (this.options.includeHistory === true || start === 0 ? -1 : SessionSeq(start - 1))
     // Containment is PER EVENT: one rejected record is withheld fail-closed
     // while the rest of the historical replay proceeds.
-    // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-    for (const event of session.snapshotEvents(SessionLogOffset(cursor + 1))) {
+    let events: readonly SessionEvent[]
+    try {
+      // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
+      events = session.snapshotEvents(SessionLogOffset(cursor + 1))
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`telemetry: session history for "${session.id}" is unavailable: ${String(error)}`)
+      return
+    }
+    for (const event of events) {
       if (throughSeq !== undefined && event.seq > throughSeq) break
       this.contain(() => {
         this.captureEvent(session, event)

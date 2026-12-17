@@ -244,7 +244,7 @@ describe('dsh-tool-skill', () => {
     expect(ctx.tools.getAll()).toEqual([])
     expect(await composePrefix(ctx, '/workspace')).toEqual([])
 
-    toolSkill.apply(ctx)
+    await toolSkill.apply(ctx)
     expect(ctx.tools.getAll().map(tool => tool.name)).toEqual(['skill'])
   })
 
@@ -847,18 +847,6 @@ describe('dsh-tool-skill', () => {
     expect(JSON.stringify(published[0]?.data.content)).toContain('live-skill')
   })
 
-  it('rejects a missing event below the current Session length', async () => {
-    const home = await tempDir('tool-catalog-missing-event')
-    const ctx = await setup(home)
-    const session = await createUnpublishedSession(ctx, { id: brandString<SessionId>('catalog-missing-event') })
-    const agent = sessionAgent(session)
-    openMessageTurn(session)
-    Object.defineProperty(session, 'eventAt', { value: () => undefined })
-
-    await expect(fireStep(ctx, agent, 1, 1))
-      .rejects.toThrow('skill catalog cannot read seq 1 below the current Session length')
-  })
-
   it('re-establishes the current catalog after compaction hides its durable message', async () => {
     const home = await tempDir('tool-catalog-compaction')
     const ctx = await setup(home)
@@ -880,6 +868,9 @@ describe('dsh-tool-skill', () => {
     }), {
       surfaceOp: { op: 'replace', startSeq: initial.seq, endSeq: initial.seq },
       sourceEventSeqs: [initial.seq],
+    })
+    Object.defineProperty(session, 'eventAt', {
+      value: () => { throw new Error('released historical event body') },
     })
 
     await fireStep(ctx, agent, 1, 1)

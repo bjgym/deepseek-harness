@@ -105,6 +105,30 @@ describe('HistoryController passive reads', () => {
     expect(page.records.at(-1)?.event.seq).toBe(f.session.seq - 1)
   })
 
+  it('finds assistant messages across backward scan chunks', async () => {
+    const f = await fixture()
+    f.session.append('turn/start', { turn: 1 })
+    const first = f.session.append('assistant/message', {
+      turn: 1, step: 1,
+      message: createMessage({ role: 'assistant', content: [{ type: 'text', text: 'first' }], source: { kind: 'model', provider: 'p', model: 'm' } }),
+      stream: [],
+    }, { surfaceOp: 'append' })
+    for (let turn = 2; turn <= 66; turn += 1) f.session.append('turn/start', { turn })
+    const second = f.session.append('assistant/message', {
+      turn: 66, step: 1,
+      message: createMessage({ role: 'assistant', content: [{ type: 'text', text: 'second' }], source: { kind: 'model', provider: 'p', model: 'm' } }),
+      stream: [],
+    }, { surfaceOp: 'append' })
+    const cursor = f.session.seq - 1
+
+    const limited = await f.history.assistantOutput(f.session.id, -1, cursor, 1, f.abort.signal)
+    expect(limited.records.map(record => record.event.seq)).toEqual([second.seq])
+    expect(limited.truncated).toBe(true)
+    const all = await f.history.assistantOutput(f.session.id, -1, cursor, 2, f.abort.signal)
+    expect(all.records.map(record => record.event.seq)).toEqual([second.seq, first.seq])
+    expect(all.truncated).toBe(false)
+  })
+
   it('keeps the append copy a model-facing replacement shadowed', async () => {
     const f = await fixture()
     f.session.append('turn/start', { turn: 1 })

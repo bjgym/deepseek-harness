@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`dsh-session-data-persisted` lets Agents create new Sessions, resume stored Sessions for writing, read stored Sessions as snapshots, and start fork children with their complete inherited log. Each open Session keeps its events in memory, and the mounted session persistence backend stores them. Without a backend, created Sessions stay in memory and every open reports `SessionPersistenceNotFoundError`. Choose it for every composition that creates or resumes Agents; the shipped base and SDK bundles mount it. The main cost is one complete in-memory log per open Session.
+`dsh-session-data-persisted` lets Agents create new Sessions, resume stored Sessions for writing, read stored Sessions as snapshots, and start fork children with their complete inherited log. Each open Session starts with its events in memory, and the mounted session persistence backend stores them. Writable data can release event bodies once a bounded stored prefix covers them; storage-backed range reads then serve released events. Without a backend, created Sessions stay in memory and every open reports `SessionPersistenceNotFoundError`. Choose it for every composition that creates or resumes Agents; the shipped base and SDK bundles mount it.
 
 ## Table of Contents
 
@@ -51,6 +51,8 @@ The service has no configuration fields. It does not inject `sessionPersistence`
 
 `open(id, { mode: 'write' })` takes the backend's write handle, reads the complete stored log, and closes an interrupted final turn with synthetic closers. It stores those closers before returning, so the returned data already matches storage. The data owns the handle until `close()`; `close()` is idempotent, and `flush()` and `close()` run in call order, so a failed flush does not block a later close. A read or repair failure releases the handle and rejects with the original error.
 
+Writable data created or opened over a mounted backend binds that backend instance and exposes `releaseEvents(seqs)`. It opens a bounded read window for the Session and releases the requested resident bodies only when the window's stored prefix covers every one of them. The caller must have already established that the current surface and in-flight work hold none of those sequences. Released bodies remain available through `readEvents`, including after `close()` when the bound backend can serve them; `eventAt` and `snapshotEvents` throw `SESSION_EVENT_UNAVAILABLE` for them. After any release the data reports `allEventsResident` false, and a state cell that would need those bodies reports `SESSION_STATE_HISTORY_UNAVAILABLE`. Unsupported representations keep every body resident and report `false`.
+
 `open(id, { mode: 'read' })` reads the complete stored log, releases the read handle before returning, and keeps interrupted-turn closers in memory only; a reader never writes to storage. The result is a read-only snapshot (`ReadonlyPersistedSessionData`) whose `persistedEventCount` counts only the stored events and whose `append` rejects with `SESSION_DATA_READONLY`. A stored log that fails Session validation rejects with `SESSION_DATA_CORRUPT`, carrying the validation message and cause. When `ctx.sessionProjectionCache` is mounted, a read open seeds the data's State Map from the rows whose identity matches the opened data (`checkpointRowsFor`), folding each seeded key to the log end to validate its row; a row the registered `stateVersion`, `stateSchema`, or transition rejects is dropped and that key folds from `init` on its first read. The open never throws for a row. `getStatesFromCache(header, keys?, options?)` decodes the rows the cache accepts for a header (`checkpointRowsForHeader`), running no transition and opening no log; `options.acceptLowerFormatVersion: true` also accepts a record written under a lower Session format version, never a higher one.
 
 Both modes reject with `SessionPersistenceNotFoundError` from `dsh-session-persistence` when no backend is mounted or the backend reports the Session absent. Errors raised by the backend pass through unchanged.
@@ -59,7 +61,7 @@ Both modes reject with `SessionPersistenceNotFoundError` from `dsh-session-persi
 
 Created and opened data, writable or read-only, binds the `sessionData` service instance that created or opened it for its whole lifetime, and a service mounted later never adopts the data. `fork` enters through that bound service's `create` and binds the child to the same instance. The instance expires when its plugin unloads or restarts: from then on `create` and `open` reject with `SESSION_DATA_SERVICE_UNAVAILABLE` before touching storage, so a fork of data bound to an expired instance is refused and nothing is stored, as it would be if the Session's persistence had failed; an old Session is forked again by opening it through the current service. The check precedes storage, so nothing stored is ever left without its data. State reads go through the State Map the base service holds: `getState(key)` on any data of this service reads the registered key's cell, which a read open may have seeded from the projection cache.
 
-`fork(childId, { at, meta })` creates writable child data through the bound `sessionData` service's `create`, with this Session as the parent source and events `[0..at]` as the inherited prefix. For read-only data the shared parent prefix ends at `persistedEventCount` when that is smaller than `at + 1`, so in-memory closers are never shared. The fork rejects with `SessionForkError` code `INVALID_BOUNDARY` when `at` is not an event of the data, and with `SESSION_DATA_SERVICE_UNAVAILABLE`, before any storage access, when the bound service has expired.
+`fork(childId, { at, meta })` creates writable child data through the bound `sessionData` service's `create`, with this Session as the parent source and events `[0..at]` as the inherited prefix. It reads the required source prefix through the data's bounded range read, so released bodies covered by the stored prefix still reach the child log. For read-only data the shared parent prefix ends at `persistedEventCount` when that is smaller than `at + 1`, so in-memory closers are never shared. The fork rejects with `SessionForkError` code `INVALID_BOUNDARY` when `at` is not an event of the data, and with `SESSION_DATA_SERVICE_UNAVAILABLE`, before any storage access, when the bound service has expired.
 
 -----
 
@@ -82,7 +84,7 @@ The service builds on the array-backed Session data in `dsh-session-data`. `Read
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Plugin entry: `PersistedSessionDataService`, creation, and both open modes |
-| [`src/data.ts`](src/data.ts) | `ReadonlyPersistedSessionData` and its writable subclass `PersistedSessionData`: in-memory logs with forks and an optional owned write handle with ordered flush and close |
+| [`src/data.ts`](src/data.ts) | `ReadonlyPersistedSessionData` and its writable subclass `PersistedSessionData`: in-memory logs with forks, storage-backed release and range reads, and an optional owned write handle with ordered flush and close |
 
 </details>
 

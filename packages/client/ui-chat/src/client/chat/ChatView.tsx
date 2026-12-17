@@ -67,6 +67,7 @@ export function ChatView({
   sessionId, openFile, openExternalLink, resolveFilePath, useContextMenu,
   loadOlder, consumeOlder, loadThrough, loadImage, inspectCall, inspectRequest, chatScroll, forkAt,
   usePresentation, useProjection, useInteractionIds, dispatchInteraction, t, fileDrag,
+  viewRequest, completeViewRequest,
 }: ChatViewSlotProps) {
   const { getTriggerProps } = useContextMenu()
   const getMarkdownTriggerProps = useCallback((target: MarkdownMenuTarget) => getTriggerProps(() => {
@@ -235,6 +236,26 @@ export function ChatView({
     transcriptView,
   })
   const { listRef } = scroll
+  const handledViewRequest = useRef<ChatViewSlotProps['viewRequest']>(null)
+  // A Summary row opens Chat at one Turn; the loaded/outlined rail item already
+  // owns the unloaded-turn paging and scroll landing.
+  useEffect(() => {
+    if (viewRequest === null) {
+      handledViewRequest.current = null
+      return
+    }
+    const focus = viewRequest.view === 'chat' ? viewRequest.focus : null
+    if (!scroll.initialized || focus?.kind !== 'turn' || handledViewRequest.current === viewRequest) return
+    handledViewRequest.current = viewRequest
+    const turn = focus.turn
+    if (!Number.isSafeInteger(turn) || turn < 0) {
+      completeViewRequest()
+      return
+    }
+    const item = railItems.find(item => item.turn === turn)
+    if (item !== undefined) scroll.navigateToTurn(item)
+    completeViewRequest()
+  }, [viewRequest, scroll.initialized, scroll.navigateToTurn, railItems, completeViewRequest])
   const focusTranscript = useCallback(() => { listRef.current?.focus({ preventScroll: true }) }, [listRef])
   const interactionSurfaceRef = useRef<HTMLDivElement>(null)
   const interactionIds = useInteractionIds(ids => ids)

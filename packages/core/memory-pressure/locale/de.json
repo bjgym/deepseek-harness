@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Speicherdruck",
+    "description": "Überwacht den V8-Heap des Hosts und meldet anderen Diensten Übergänge zu weichem Speicherdruck."
+  }
+}

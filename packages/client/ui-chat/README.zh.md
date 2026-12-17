@@ -16,6 +16,7 @@ kind: "package-reference"
 
 ## 目录
 
+- [会话视图](#conversation-views)
 - [引用预览](#reference-previews)
 - [Chat 隐藏的行](#system-prompt-row)
 - [指令与失败行](#command-and-failure-rows)
@@ -30,6 +31,13 @@ kind: "package-reference"
 - [开发备注](#dev-note)
 
 -----
+
+<a id="conversation-views"></a>
+## 会话视图
+
+本包注册两个 `conversation.view` 条目：Summary 与 Chat。Summary 是 Session 没有已保存偏好时的出厂默认 View，shell 的 `defaultView` Config 字段可以指定其他已注册 View；Summary 读取 Host [turnOutline](../../session/session-turn-outline/README.zh.md) projection，而不是 Chat target snapshot，并按从新到旧的顺序列出轮次，只显示有界的提示与回复预览。点击某一行会通过 `turn` 焦点类型在对应轮次选择 Chat；未加载的轮次由 Chat 现有 loader 分页加载。Summary 不渲染 reasoning 或工具详情行。继承历史折叠时，Summary 使用已加载的 Chat 轮次，而不是整日志 outline。
+
+Chat 仍是详细 transcript，并接受 `turn` 焦点类型。[shell View 规则](../ui-conversation/README.zh.md#shell-and-standard-props)负责选择与 fallback；本包提供这两个 View。Session 打开提示或错误会替代列表显示，没有可用轮次摘要时显示空状态。
 
 <a id="reference-previews"></a>
 ## 引用预览

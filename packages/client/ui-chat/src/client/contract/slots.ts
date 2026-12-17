@@ -404,6 +404,9 @@ export type ChatViewSlotProps =
   & InjectFace<ChatViewInjected>
   & PropsLocale<'chat'>
 
+/** Full props of the Chat-owned Summary view. */
+export type SummaryViewSlotProps = PropsRuntime<'conversation.view'> & PropsLocale<'chat'>
+
 /** Full props shared by the user and output image entries. */
 export type MessageImagesProps =
   PropsRuntime<'conversation.chat.user.images' | 'conversation.chat.message.images'> & PropsRenderFactories

@@ -5,6 +5,7 @@ import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
 import type { BasicCompactionConfig } from '@deepseek-ai/dsh-compaction-basic'
 import { selectCompactableRange } from '@deepseek-ai/dsh-compaction-basic/src/region.ts'
 import { answeredRouteProjectionDefinition } from '@deepseek-ai/dsh-compaction-basic/src/answered-route.ts'
+import { compactionEntryProjectionDefinition } from '@deepseek-ai/dsh-compaction-basic/src/entry-state.ts'
 import { frameSummary } from '@deepseek-ai/dsh-compaction-basic/src/summarizer.ts'
 import type { SummarizationInput, SummaryResult } from '@deepseek-ai/dsh-compaction-basic/src/summarizer.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -1009,6 +1010,39 @@ describe('optional model-free tool-result pruning', () => {
     expect(session.surface.replaceGeneration).toBe(1)
   })
 
+  it('flushes pruned replacements before releasing their originals from a live session', async () => {
+    const ctx = createContext(1_000)
+    void new ToolResultPruner(ctx, pruneConfig)
+    const compact = new TestCompactionEngine(ctx, {
+      headroomTokens: 0,
+      maxTokens: 8192,
+      auto: false,
+      thresholdRatio: 0.5,
+      retainTokens: 50,
+    })
+    const session = await oversizedToolResult(ctx)
+    const detach = ctx.sessions.enter(session)
+    try {
+      ctx.sessions.announce(session)
+      const order: string[] = []
+      ctx.on('session/flush', () => { order.push('flush') })
+      const release = vi.fn(async (_seqs: readonly SessionSeq[]) => {
+        order.push('release')
+        return false
+      })
+      session.releaseRetiredEvents = release
+      const originalSeq = session.snapshotEvents().find(event => event.type === 'tool/result')?.seq
+
+      expect(await compactIfNeeded(compact, session)).toBeNull()
+
+      expect(release).toHaveBeenCalledExactlyOnceWith([originalSeq])
+      expect(order).toEqual(['flush', 'release'])
+    } finally {
+      detach()
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('summarizes the pruned surface when pruning is insufficient', async () => {
     const ctx = createContext(2_000)
     void new ToolResultPruner(ctx, pruneConfig)
@@ -1447,6 +1481,32 @@ function memoryProvider(ctx: Context): MemorySessionDataService {
   return provider
 }
 
+describe('compaction body eviction', () => {
+  it('releases the exact retired bodies after the live session durability flush', async () => {
+    const session = await conversation(fixtureCtx, 3)
+    const detach = fixtureCtx.sessions.enter(session)
+    try {
+      fixtureCtx.sessions.announce(session)
+      const compact = service()
+      const order: string[] = []
+      fixtureCtx.on('session/flush', () => { order.push('flush') })
+      const release = vi.fn(async (_seqs: readonly SessionSeq[]) => {
+        order.push('release')
+        return false
+      })
+      session.releaseRetiredEvents = release
+      const nodes = [...session.surface.nodes]
+
+      const result = await compact.compactRegion(nodes[0]!, nodes[3]!, agent(session, MODEL), SIGNAL)
+
+      expect(release).toHaveBeenCalledExactlyOnceWith(result.shadowedSeqs)
+      expect(order).toEqual(['flush', 'release'])
+    } finally {
+      detach()
+    }
+  })
+})
+
 describe('default one-shot summarizer', () => {
 
   it.each([undefined, '', 'SYSTEM HEAD\n精确前缀\n'])('preserves the routed prefix through region summarization with system %j', async (system) => {
@@ -1702,6 +1762,35 @@ describe('default one-shot summarizer', () => {
     for (const event of events) expect(apply(first, event)).toBe(first)
     expect(apply(null, events.find(event => event.type === 'request/header')!)).toBeNull()
     expect(answers).toHaveLength(2)
+  })
+
+  it('tracks compaction entry and marker state in the host-only projection', async () => {
+    const session = await createDetachedSession(fixtureCtx, {
+      id: brandString<SessionId>('compaction-entry-state'),
+    })
+    const { init, apply } = compactionEntryProjectionDefinition
+    let state = init()
+    const seed = session.append('session/end-seed', {})
+    state = apply(state, seed)
+    expect(state.latestEndSeedSeq).toBe(seed.seq)
+
+    const turn = session.append('turn/start', { turn: 1 })
+    state = apply(state, turn)
+    expect(state.openTurn).toBe(1)
+    const step = session.append('step/start', { turn: 1, step: 1 })
+    expect(apply(state, step)).toBe(state)
+
+    const compactionId = brandString<CompactionId>('entry-state')
+    const start = session.append('compaction/start', { compactionId, turn: 1 })
+    state = apply(state, start)
+    expect(state.unmatchedCompactionStartSeq).toBe(start.seq)
+    const end = session.append('compaction/end', { compactionId, turn: 1 })
+    state = apply(state, end)
+    expect(state.unmatchedCompactionStartSeq).toBeNull()
+
+    session.append('step/end', { turn: 1, step: 1 })
+    state = apply(state, session.append('turn/end', { turn: 1, reason: { kind: 'completed' } }))
+    expect(state.openTurn).toBeNull()
   })
 
   it('registers the answered-route projection with the plugin and releases it on unload', async () => {

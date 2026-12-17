@@ -5,7 +5,12 @@ import type { DraftInput } from './draft-editor.ts'
  * One conversation view tab, projected from a 'conversation.view' slot
  * entry's registration options (label falls back to the entry id).
  */
-export interface ViewTab { id: string; label: string }
+export interface ViewTab {
+  id: string
+  label: string
+  /** Whether this View is the configured default the shell opens without a stored selection. */
+  fallback?: boolean
+}
 
 /**
  * Session entities a Conversation View can be asked to reveal, keyed by kind.
@@ -13,6 +18,8 @@ export interface ViewTab { id: string; label: string }
  * `viewRequest` is persisted with the Conversation store.
  */
 export interface ConversationFocusMap {
+  /** One Turn boundary and its details. */
+  'turn': { readonly turn: number }
   /** One tool call. */
   'tool-call': { readonly callId: string }
   /** One model request, addressed by its turn and the step that issued it. */
@@ -39,7 +46,7 @@ export interface ConversationViewRequest {
 export interface ConversationStoreState {
   /** Composer draft (persisted; survives session switches and reloads). */
   draft: DraftInput
-  /** Preferred `conversation.view` entry id; null resolves to Chat when registered. */
+  /** Preferred `conversation.view` entry id; null resolves to the configured default View, then Summary, then Chat. */
   view: string | null
   /**
    * Focus request consumed and acknowledged by the addressed View. Rehydrated from storage without

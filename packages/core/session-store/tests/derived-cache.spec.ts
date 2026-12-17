@@ -10,7 +10,7 @@ import type { MessageSource } from '@deepseek-ai/dsh-llm'
  */
 
 import { describe, expect, it } from 'vitest'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionSeq, type SessionId } from '@deepseek-ai/dsh-session'
 import { Session } from '@deepseek-ai/dsh-session-store'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
@@ -151,5 +151,15 @@ describe('Session.deriveEventMessage — the per-event projection', () => {
       }),
     }, { surfaceOp: 'append' })
     expect(session.deriveEventMessage(empty)).toBeNull()
+  })
+})
+
+describe('Session.releaseRetiredEvents', () => {
+  it('reports false without a storage-backed data provider', async () => {
+    const ctx = await memoryContext()
+    const session = await fixtureSession(ctx, brandString<SessionId>('release-memory'))
+    session.append('turn/start', { turn: 1 })
+
+    await expect(session.releaseRetiredEvents([SessionSeq(0)])).resolves.toBe(false)
   })
 })

@@ -88,6 +88,8 @@ SELECT seq, data ->> 'model' FROM session_events WHERE session_id = ? AND type =
 
 活跃的 JSONL 写者保持所有权，直到关闭。SQLite read open 等待该所有权释放；竞争的 write open 会被拒绝。取消或提供者卸载会停止等待。导入后，读者可以在 SQLite 写者仍活跃时打开。`stat()` 和 `list()` 只观察元数据，不导入历史。
 
+内联 Session 还提供可选的有界历史窗口：`openReadWindow(id)` 返回固定在当前已提交事件计数上的窗口，`read(offset, length)` 只解码该切片。允许存在活跃写入者，并固定其已提交计数，不包括写入者仍在缓冲的事件。Session 没有内联行或 Session 已归档时返回 `undefined`；打开后又提交归档会使后续读取以 `SessionReadWindowUnavailableError` 拒绝，因此调用方保留完整 observation 回退。
+
 <a id="archiving-idle-sessions"></a>
 ### 归档闲置 Session
 

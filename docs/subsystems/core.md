@@ -2,7 +2,7 @@
 
 English | [中文](core.zh.md)
 
-The **core** subsystem is [`packages/core`](../../packages/core/README.md) — the packages every composition boots: the event-sourced session log, system-prompt assembly, the tool registry, the agent types, and the concrete loop that drives them. This page explains what the `agent`/`agent-loop` pair declares — how an agent is created and owned, and the `Agent` handle's delivery, cancellation, and interception contracts — plus the two type patterns every subsystem follows. The group's dedicated pages and the rest of the folder are indexed in the [subsystems README](README.md).
+The **core** subsystem is [`packages/core`](../../packages/core/README.md) — the packages every composition boots: the event-sourced session log, system-prompt assembly, the tool registry, the agent types, the concrete loop that drives them, and the Host memory-pressure monitor. This page explains what the `agent`/`agent-loop` pair declares — how an agent is created and owned, and the `Agent` handle's delivery, cancellation, and interception contracts — plus the two type patterns every subsystem follows and the [memory-pressure](../../packages/core/memory-pressure/README.md) service resource owners use to shed optional work under V8 heap pressure. The group's dedicated pages and the rest of the folder are indexed in the [subsystems README](README.md).
 
 ## The spine, package by package
 
@@ -818,6 +818,14 @@ Types: [Session](session.md) · [SessionData](session.md)
 
 Source: [`packages/core/agent/src/index.ts`](../../packages/core/agent/src/index.ts)
 
+<a id="ctxmemorypressure--memorypressuremonitor"></a>
+
+### `ctx.memoryPressure` — `MemoryPressureMonitor`
+
+Monitor the Host V8 heap and announce soft pressure transitions. Sampling is Host-only, bounded to one timer plus primitive snapshot values, and carries no Session, message, or model-visible data.
+
+Source: [`packages/core/memory-pressure/src/index.ts`](../../packages/core/memory-pressure/src/index.ts)
+
 <a id="agent-events"></a>
 
 ### `agent/*` events
@@ -1115,4 +1123,29 @@ One session committed a different agent preset to its durable log. Consumers inv
 ```
 
 Source: [`packages/preset/agent-preset-registry/src/types.ts`](../../packages/preset/agent-preset-registry/src/types.ts)
+
+<a id="memory-pressure-events"></a>
+
+### `memory-pressure/*` events
+
+<a id="memory-pressuretransition--emit"></a>
+
+#### `memory-pressure/transition` — emit
+
+Announce one memory-pressure level transition with the sampled state. Consumers shed optional work on `soft` and resume it on `normal`; the current state is also readable through `ctx.memoryPressure.snapshot`.
+
+```ts cordis-catalog
+/**
+ * Announce one memory-pressure level transition with the sampled state.
+ * Consumers shed optional work on `soft` and resume it on `normal`; the
+ * current state is also readable through `ctx.memoryPressure.snapshot`.
+ * @param state - the sampled pressure state at the transition.
+ * @mode emit
+ */
+'memory-pressure/transition'(state: MemoryPressureSnapshot): void
+```
+
+Types: [MemoryPressureSnapshot](../../packages/core/memory-pressure/README.md#use-this-package)
+
+Source: [`packages/core/memory-pressure/src/index.ts`](../../packages/core/memory-pressure/src/index.ts)
 <!-- END GENERATED cordis-surface -->

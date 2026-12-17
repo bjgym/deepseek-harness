@@ -13,22 +13,23 @@ import { KNOWN_SESSION_EVENT_TYPES } from './known-event-types.ts'
 import type {
   SessionEvent,
   SessionEventType,
-  SessionLogOffset,
   SessionSeq,
   SurfaceEvent,
   SurfaceOp,
 } from './types.ts'
 
-/** Readonly history immediately before a message-projection event. */
+/** Current message-producing surface immediately before a message-projection event. */
 export interface SessionMessageProjectionContext {
   /** Current message-producing event sequences in model-visible order. */
   nodes: readonly SessionSeq[]
-  /** Contiguous event window; entries at or beyond the candidate seq are not committed inputs. */
-  events: readonly SessionEvent[]
-  /** Absolute sequence of the window's first event. */
-  baseSeq: SessionLogOffset
-  /** Previously projected messages keyed by their original event sequences. */
+  /** Projected messages of current surface nodes, keyed by their original event sequences. */
   messages: ReadonlyMap<SessionSeq, Message>
+  /**
+   * Read the committed event body of one current message-producing surface node.
+   * @param seq - sequence of a node in {@link nodes}.
+   * @returns the event, or `undefined` when `seq` is not a current surface node.
+   */
+  eventAt(seq: SessionSeq): SessionEvent | undefined
 }
 
 /** Pure interpretation of one plugin-owned event that changes existing message content. */
@@ -39,7 +40,7 @@ export interface SessionMessageProjection<T extends SessionEventType = SessionEv
    * Validate the complete durable decision before returning any updates. Preserve
    * message identities and publish immutable copies without mutating the input.
    * @param event - candidate event, not yet applied to the supplied history.
-   * @param context - history preceding this decision.
+   * @param context - current surface preceding this decision.
    * @returns changed current messages keyed by their original sequences.
    * @throws when the durable decision cannot be applied to this history.
    */

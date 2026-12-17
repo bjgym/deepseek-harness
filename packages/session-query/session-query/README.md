@@ -34,6 +34,8 @@ Use `ctx.sessionQuery` from application code when you need to read or search ses
 | `listSessions()` | Every logical session, newest first, with `live` and `persisted` availability flags and optional `formatStatus` |
 | `getListMetadata(session)` | Whether a live or prepared Session has no turn, and its latest human-authored prompt time |
 | `readSession(id)` | The complete replay-validated raw event log, without making the session live |
+| `openStoredHistoryWindow(id, signal?)` | A pinned bounded history window for an eligible cold Session; `undefined` when a complete observation is required |
+| `validateStoredHistorySurface(window, signal?)` | Validates a pinned stored-history prefix's surface in bounded chunks under the registered projections |
 | `filterSessions(filters)` | Sessions matching ANDed metadata and availability predicates |
 | `filterEvents(id, filters)` | Semantic event documents matching metadata and literal-text predicates |
 | `readTitleSnapshots(ids)` | The latest folded title per session, bound to its source header |
@@ -105,22 +107,27 @@ The decision history lives in the [unified service decision](../../../.agents/no
 
 ### Corpus resolution
 
-`SessionCorpus` binds optional `ctx.sessionPersistence` through a fiber and resolves each read live-first: a known live target is snapshotted without consulting persistence; otherwise the session is listed, read completely through a short-lived read handle, and re-checked for a live attachment before cloning. A cold log whose writer crashed mid-turn is balanced in memory with `interruptedTurnClosers` — persistence is never mutated by a read. Header compatibility is asserted between listed and loaded observations. Batch title reads run one metadata listing and bounded-concurrency reads, isolating per-session failures while cancellation rejects the whole batch.
+`SessionCorpus` binds optional `ctx.sessionPersistence` through a fiber and resolves each read live-first: a known live target is read from its own data, with released bodies restored through that data's storage-backed range capability; otherwise the session is listed, read completely through a short-lived read handle, and re-checked for a live attachment before cloning. A cold log whose writer crashed mid-turn is balanced in memory with `interruptedTurnClosers` — persistence is never mutated by a read. Header compatibility is asserted between listed and loaded observations. Batch title reads run one metadata listing and bounded-concurrency reads, isolating per-session failures while cancellation rejects the whole batch.
 
 <a id="session-list-metadata"></a>
 ### Session-list metadata
 
 The service registers the `sessionListMetadata` projection for Session blankness and the latest human-authored prompt time when it starts, and its disposal releases that registration; it therefore requires `sessionProjections`. `getListMetadata(session)` reads the projection synchronously for a live or prepared Session. The Session API and optional [listing tools](../tool-session-list/README.md) read it through `ctx.sessionQuery`.
 
+<a id="observation-cache"></a>
 ### Observation cache
 
-`observeSession` builds point observations without a listing preflight. A live observation fixes its cut as the current log length and materializes `events` on first read, so header-, cursor-, or projection-only consumers never copy the log; the log only appends, so a late first read still yields exactly that prefix. The cold path stats the stored session first and consults its own bounded cache keyed by the persistence instance and the `stat` revision: an unchanged revision reuses the opened read-only data without re-reading the log; a changed revision, or a replaced persistence instance, reopens the log through `ctx.sessionData.open(id, { mode: 'read' })` and replaces the entry. Without a mounted `sessionData` provider, a cold observation fails with `SESSION_QUERY_PERSISTENCE_FAILED`. The cache holds `preparedSessionCacheSize` entries with least-recently-used eviction, entries pinned by active observation leases are never evicted, and a session that goes live mid-read retries the live path.
+`observeSession` builds point observations without a listing preflight. A live observation fixes its cut as the current log length and materializes `events` on first read; a prepared observation obtains the same lazy first-read snapshot from its stored data. Header-, cursor-, projection-, and explicit-range consumers therefore do not retain a separate full event array; the log only appends, so a late first read still yields exactly that prefix. The cold path stats the stored session first and consults its own bounded cache keyed by the persistence instance and the `stat` revision: an unchanged revision reuses the opened read-only data without re-reading the log; a changed revision, or a replaced persistence instance, reopens the log through `ctx.sessionData.open(id, { mode: 'read' })` and replaces the entry. Without a mounted `sessionData` provider, a cold observation fails with `SESSION_QUERY_PERSISTENCE_FAILED`. The cache holds `preparedSessionCacheSize` entries with least-recently-used eviction, entries pinned by active observation leases are never evicted, and a session that goes live mid-read retries the live path. Soft `memory-pressure/transition` announcements evict every unpinned cached entry immediately, and while the paired service remains soft new prepared observations are not cached; a later read reopens that Session on demand.
 
 A cold `SessionObservation` reports `persistedEventCount` to separate the stored prefix from the in-memory interrupted-turn repairs in `events`. Fork callers keep those repairs in the child's suffix. A live observation omits the field, since a live log carries no read-time repairs.
 
 Every observation exposes a `ReadonlySessionData` as `data`: cold data reflects the observed log, while live data is the Session's forwarding view and can advance beyond `cursor`. The observation's events, cursor, revision, stored-event count, and projection baseline remain fixed. Any data reads a state registered on its `sessionData` service by key with `observation.data.getState(key)`; registered projections are read with `sessionProjections.getProjections(observation.data, keys?)` or a registration handle.
 
 Cold observation never constructs a `Session` or appends a resume marker. With `projectionMode: 'all'`, it synchronously reads every registered unit through `sessionProjections.getProjections(data)`; the read open already restored the unit states from the projection cache's rows when it holds a matching record; a projection failure rejects the observation. With `projectionMode: 'none'`, observation leaves projection state untouched. Dispose each observation lease when its read lifetime ends.
+
+### Bounded history windows
+
+`openStoredHistoryWindow(id, signal?)` forwards to the persistence backend's optional `openReadWindow` capability only for a cold Session, then rechecks that the Session is still cold and that its stored tail ends outside an open turn. A live Session, missing or unsupported backend, unsupported representation, or interrupted tail returns `undefined`; callers keep the complete `observeSession` path for those cases and for absence, corruption, or projections. A returned `SessionReadWindow` pins its header, inherited cut, and stored event count, and loads only the ranges requested from it. When a history page selects records that need cross-event surface proof, `validateStoredHistorySurface(window, signal?)` replays that window's complete pinned prefix under the registered message projections while retaining only the current surface and request headers; a rejection sends the caller back to the complete observation path.
 
 ### Reads and traces
 
@@ -162,6 +169,7 @@ These limits define when this package is a poor fit or needs special operational
 - **No caller authorization** — this is trusted context-wide infrastructure; a model tool or UI must constrain which sessions its caller may inspect.
 - **No provider coordinator or fallback** — the service is abstract over search, so a composition must mount a concrete backend; there is no search-provider registry or fallback implementation.
 - **Exact reads replay whole logs** — `readSession`, `readSurface`, `filterEvents`, and event traces load and validate the complete logical log, so very large histories pay full inspection per call; `listSessions` stays lightweight.
+- **Bounded history windows are optional and provider-limited** — current shipped provider support covers inline SQLite Sessions and current-format, unseeded Zstandard JSONL logs, including active writers' stored prefixes, but `openStoredHistoryWindow` deliberately serves only cold Sessions; it returns no window for live Sessions, other JSONL logs, archived SQLite Sessions, or torn tails. A window validates only the requested records by itself; `validateStoredHistorySurface` replays the complete pinned prefix for cross-event proof in bounded chunks.
 - **Literal text scan, not full-text search** — the `text` filter scans extracted documents with a regular expression and does not rank; ranked search requires the mounted backend.
 
 <a id="dev-note"></a>

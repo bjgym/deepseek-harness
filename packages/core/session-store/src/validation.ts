@@ -5,7 +5,7 @@
 
 import { checkSessionLog, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader, SessionMessageProjection, SessionSeedEventState, SurfaceTransitionValidator } from '@deepseek-ai/dsh-session'
-import { SurfaceManager } from './surface.ts'
+import { StreamingSurfaceValidator, SurfaceManager } from './surface.ts'
 
 /**
  * Admit one validated event through the surface transition.
@@ -72,4 +72,18 @@ export function validateSessionLog(
   const checked = checkSessionLog(header.id, header, events, inheritedEventCount, eventState ?? 'snapshot')
   const log: SessionEvent[] = []
   replaySurfaceEvents(checked.events, log, new SurfaceManager(log, SessionLogOffset(0), projections))
+}
+
+/**
+ * Create an incremental surface validator for a complete stored log that is
+ * read in bounded chunks. It validates surface metadata, message projections,
+ * replacements, and cross-event references in ascending sequence order; only
+ * the current surface event bodies and request headers remain retained.
+ * @param projections - message definitions registered for the stored log.
+ * @returns a validator that accepts events from seq 0 in contiguous order.
+ */
+export function createStoredSurfaceValidator(
+  projections: readonly SessionMessageProjection[] = [],
+): { validate(event: SessionEvent): void } {
+  return new StreamingSurfaceValidator(projections)
 }

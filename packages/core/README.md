@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Use the core packages to build or extend an agent that records durable session history, assembles system prompts, exposes tools, selects a default model, and runs model turns. These packages define the shared APIs used by every composition, while executable product assemblies live under [`packages/bundle`](../bundle/README.md). Choose this group when developing agent behavior or replacing one of those capabilities; start with [`dsh-base`](../bundle/base/README.md) when you need the default runnable composition.
+Use the core packages to build or extend an agent that records durable session history, assembles system prompts, exposes tools, selects a default model, runs model turns, and signals Host memory pressure. These packages define the shared APIs used by every composition, while executable product assemblies live under [`packages/bundle`](../bundle/README.md). Choose this group when developing agent behavior or replacing one of those capabilities; start with [`dsh-base`](../bundle/base/README.md) when you need the default runnable composition.
 
 ## Table of Contents
 
@@ -28,6 +28,7 @@ Use the core packages to build or extend an agent that records durable session h
 | [`session/`](session/README.md) | Session definitions: event and header types, the `Session` and `SessionStore` interfaces, type guards, validators, and pure functions | library — no ctx key |
 | [`session-data/`](session-data/README.md) | Session data layer: read-only and writable Session views, incremental state maps, and the abstract data service | `ctx.sessionData` |
 | [`session-store/`](session-store/README.md) | The session store: creates, forks, and flushes live sessions, whose append-only event logs every agent's history derives from | `ctx.sessions` |
+| [`memory-pressure/`](memory-pressure/README.md) | Host-wide soft V8 heap pressure monitoring and transition events for services that shed optional work | `ctx.memoryPressure` |
 | [`system-prompt/`](system-prompt/README.md) | System-prompt assembly from ordered sections, tool schemas, and variables | `ctx.systemPrompt` |
 | [`tools/`](tools/README.md) | The tool registry and guarded execution pipeline the loop dispatches through | `ctx.tools` |
 | [`tool-registry-native/`](tool-registry-native/README.md) | Native root tool registry: direct function calls with scoped tools and bounded batch execution | registers root on `ctx.tools` |

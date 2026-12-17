@@ -36,6 +36,21 @@ export const releasedV2SessionFormatCodec = Object.freeze({
   encodeEvent(event: SessionFormatEvent) {
     return encodeSourceEventRanges(event)
   },
+  /**
+   * Decode one released physical event row whose sequence is supplied by a storage index.
+   * Row framing and sequence equality are checked; complete-log inherited-cut and recovery rules are not.
+   * @param value - physical JSON event row.
+   * @param expectedSeq - sequence the row must carry.
+   * @returns the decoded logical event.
+   */
+  decodeRowAt(value: unknown, expectedSeq: number): SessionFormatEvent {
+    const seq = sessionFormatCount(expectedSeq, 'expected event sequence')
+    const event = decodeEvent(value, seq)
+    if (event.seq !== seq) {
+      throw new SessionFormatError(`released v2 row at seq ${String(seq)} has seq ${String(event.seq)}`)
+    }
+    return event
+  },
 } satisfies SessionFormatCodec & SessionFormatCurrentEncoder)
 
 function decodePhysicalHeader(value: unknown): SessionFormatHeader {

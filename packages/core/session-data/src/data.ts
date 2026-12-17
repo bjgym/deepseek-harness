@@ -166,6 +166,13 @@ export interface ReadonlySessionData {
   readonly seq: SessionLogOffset
   /** Whether the data holds no event, that is, {@link seq} is 0. */
   readonly isEmpty: boolean
+  /**
+   * Whether every committed event body is resident for synchronous reads.
+   * Absent means complete. A storage-backed data reports false after releasing
+   * any body; state folds that need history then report unavailable rather
+   * than folding only a resident prefix.
+   */
+  readonly allEventsResident?: boolean
   /** Events read from storage, excluding in-memory interrupted-turn closers; only data opened for reading has it. */
   readonly persistedEventCount?: SessionLogOffset
   /**
@@ -173,6 +180,8 @@ export interface ReadonlySessionData {
    * @param fromSeq - inclusive start; defaults to 0.
    * @param toSeqExclusive - exclusive end; defaults to {@link seq}.
    * @returns a frozen array of deeply frozen events.
+   * @throws `HarnessError` with code {@link SESSION_EVENT_UNAVAILABLE} when a requested
+   *   event body is no longer resident and this data cannot serve it from storage.
    */
   readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>
   /**
@@ -182,6 +191,8 @@ export interface ReadonlySessionData {
    * See the [Agent Note](../../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md).
    * @param seq - event sequence number.
    * @returns the event, or undefined beyond the log.
+   * @throws `HarnessError` with code {@link SESSION_EVENT_UNAVAILABLE} when the event
+   *   is within the log but its body is no longer resident in memory.
    */
   eventAt(seq: SessionSeq): SessionEvent | undefined
   /**
@@ -192,6 +203,8 @@ export interface ReadonlySessionData {
    * @param fromSeq - inclusive start; defaults to 0.
    * @param toSeqExclusive - exclusive end; defaults to {@link seq}.
    * @returns a frozen array; the full-log array is reused until the next append.
+   * @throws `HarnessError` with code {@link SESSION_EVENT_UNAVAILABLE} when any
+   *   selected event body is no longer resident in memory.
    */
   snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[]
   /**
@@ -248,14 +261,42 @@ export interface SessionData extends ReadonlySessionData {
   /** Release the write handle; idempotent. The view stays readable. */
   close(): Promise<void>
   /**
+   * Release in-memory event bodies after the caller has established that the
+   * current surface and in-flight work hold none of them. A storage-backed
+   * provider releases only sequences its stored prefix covers; otherwise
+   * nothing is released. Released bodies remain readable through {@link readEvents},
+   * while synchronous {@link eventAt} and {@link snapshotEvents} throw
+   * `SESSION_EVENT_UNAVAILABLE` for them.
+   * @param seqs - committed event sequences to release.
+   * @returns whether every requested body is now non-resident; false when this
+   *   provider cannot serve bounded storage reads or its stored prefix does not
+   *   cover every requested sequence.
+   */
+  releaseEvents?(seqs: readonly SessionSeq[]): Promise<boolean>
+  /**
    * Return this data's read-only view.
    * @returns the same object on every call; it shares the events and sees later appends.
    */
   readonlyView(): ReadonlySessionData
+  /**
+   * Return the live accepted-event array a Session surface may share instead of
+   * copying. Implementations that expose this hook must return the same storage
+   * that {@link append} grows; callers must not mutate the returned array. An
+   * entry is `undefined` when that event body was released from memory; the
+   * backing array still has one slot per committed event.
+   * @returns the backing event array, or `undefined` when the provider does not share one.
+   */
+  eventLog?(): readonly (SessionEvent | undefined)[]
 }
 
 /** `HarnessError` code with which a read open rejects a stored log that fails Session validation; `cause` is the validation error. */
 export const SESSION_DATA_CORRUPT = 'SESSION_DATA_CORRUPT'
+
+/**
+ * `HarnessError` code of a synchronous event read whose body is no longer
+ * resident in memory. Use `readEvents` for storage-backed payload reads.
+ */
+export const SESSION_EVENT_UNAVAILABLE = 'SESSION_EVENT_UNAVAILABLE'
 
 /** `HarnessError` code with which read-only Session data rejects `append`. */
 export const SESSION_DATA_READONLY = 'SESSION_DATA_READONLY'
@@ -311,6 +352,9 @@ export interface BuildForkCreationResult {
  * @param source - fork source data.
  * @param childId - identity of the new child Session.
  * @param options - fork point and child header fields.
+ * @param events - complete source prefix through the fork point, when the
+ *   caller already read it from a storage-backed source; defaults to the
+ *   source's synchronous snapshot.
  * @returns what the `sessionData` service creates the child from.
  * @throws {@link SessionForkError} with code `INVALID_BOUNDARY` when `at` is not an event of `source`.
  */
@@ -318,17 +362,18 @@ export function buildForkCreation(
   source: ReadonlySessionData,
   childId: SessionId,
   options: SessionForkOptions,
+  events?: readonly SessionEvent[],
 ): BuildForkCreationResult {
   const { at, meta } = options
   // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-  const events = source.snapshotEvents()
-  if (at >= events.length) {
+  const sourceEvents = events ?? source.snapshotEvents()
+  if (at >= source.seq) {
     throw new SessionForkError(
-      `fork boundary ${at} does not exist in session "${source.header.id}" (last seq: ${events.at(-1)?.seq ?? 'none'})`,
+      `fork boundary ${at} does not exist in session "${source.header.id}" (last seq: ${source.seq === 0 ? 'none' : String(source.seq - 1)})`,
       'INVALID_BOUNDARY',
     )
   }
-  if (events[at]?.seq !== at) {
+  if (sourceEvents[at]?.seq !== at) {
     throw new SessionForkError(
       `fork boundary ${at} does not match a contiguous event seq in session "${source.header.id}"`,
       'INVALID_BOUNDARY',
@@ -342,7 +387,7 @@ export function buildForkCreation(
       isSeeded: true,
     }),
     options: {
-      seed: buildForkSeed(events, at),
+      seed: buildForkSeed(sourceEvents, at),
       inheritedEventCount: SessionLogOffset(at + 1),
       parentSource: { sessionId: source.header.id, endSeq },
     },
@@ -380,7 +425,9 @@ export interface SessionDataReadOptions {
  * advances the read keys to the log end. A transition that throws stops its key
  * at the watermark before the failure for that data: the key keeps the accepted
  * prefix as its state, reports the thrown value through its meta, and folds no
- * later event; other keys are unaffected. The service warns once per failed key.
+ * later event; other keys are unaffected. A cell that would need event bodies
+ * released from memory reports `SESSION_STATE_HISTORY_UNAVAILABLE` instead of
+ * folding a partial log. The service warns once per failed key.
  */
 export abstract class SessionDataService extends Service {
   protected readonly states = new SessionStateRegistry()

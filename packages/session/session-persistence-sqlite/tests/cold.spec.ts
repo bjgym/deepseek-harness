@@ -186,6 +186,21 @@ it('reads from a previously opened remote reader without promoting the archive',
   } finally { await held.close() }
 })
 
+it('declines a bounded history window after its inline rows are archived', async () => {
+  const f = await fixture()
+  const window = await f.seed.openReadWindow(id)
+  if (window === undefined) throw new Error('expected a bounded read window')
+  try {
+    const cold = await f.open(7)
+    await f.archived()
+    expect(await f.seed.openReadWindow(id)).toBeUndefined()
+    await expect(window.read()).rejects.toMatchObject({ name: 'SessionReadWindowUnavailableError' })
+    await cold.close()
+  } finally {
+    await window.close()
+  }
+})
+
 it('refuses a damaged cold archive and preserves the locator and the damaged file', async () => {
   const f = await fixture()
   const store = await f.open(30)

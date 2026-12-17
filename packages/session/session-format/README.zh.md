@@ -45,6 +45,8 @@ const eventRecords = current.events.map(catalog.encodeCurrentEvent)
 
 `recovery` 选项决定严格拒绝故障行，还是执行可恢复后缀处理。`validation: 'current'` 会执行所有已安装的 current 格式校验。`validation: 'transformed'` 会在历史迁移后执行已发布的 current 格式校验；已经是 current 的输入则只接受其 codec 的物理校验。
 
+支持部分读取的 codec 暴露 `decodeRowAt(row, expectedSeq)`，供已经知道单行序号的存储索引使用。它校验行结构与序号相等，不校验完整日志恢复、继承 cut 或关系；调用方仍需保留更广泛的校验与回退路径。
+
 可恢复解码器返回已接受的逻辑前缀。编解码器可以丢弃一个格式错误或序号不连续的行及其未提交后缀，但后续成功解码的 `turn/end` 会使原始问题成为致命错误。
 
 -----

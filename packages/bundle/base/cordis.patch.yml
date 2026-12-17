@@ -149,6 +149,15 @@
     - id: session-data-persisted
       name: '@deepseek-ai/dsh-session-data-persisted'
 
+    # Host-wide soft V8 heap pressure signal; resource owners subscribe to
+    # release optional caches or pause optional source production.
+    - id: memory-pressure
+      name: '@deepseek-ai/dsh-memory-pressure'
+      config:
+        sampleIntervalMs: 1000
+        softHeapRatio: 0.8
+        resumeHeapRatio: 0.7
+
     # Durable image bytes live outside the append-only session log. Messages
     # keep content-addressed references that this shared backend resolves for
     # provider requests and authorized history reads.

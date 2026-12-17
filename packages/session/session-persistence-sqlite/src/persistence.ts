@@ -10,7 +10,8 @@ import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { SessionPersistence, SessionAlreadyExistsError, SessionPersistenceNotFoundError, materializeCreateHeader } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionAccess, SessionPersistenceCreateOptions, SessionPersistenceOpenOptions,
-  SessionPersistenceStatOptions, SessionPersistenceListOptions, SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
+  SessionPersistenceStatOptions, SessionPersistenceListOptions, SessionPersistenceSnapshot,
+  SessionReadWindow } from '@deepseek-ai/dsh-session-persistence'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import { publishNewFileWin32, ensureDurableDirectoryWin32 } from './win32.ts'
@@ -203,6 +204,23 @@ export class SqliteSessionPersistence extends SessionPersistence {
     options?.signal?.throwIfAborted()
     await this.start()
     return await this.selected(id) ? this.sqlite.open(id, access, options?.signal) : this.migration.open(id, access, options)
+  }
+
+  /**
+   * Open a bounded history window over one SQLite-backed Session.
+   * Legacy JSONL Sessions and archived rows return `undefined`; callers then
+   * use the complete observation path.
+   * @param id - stored Session identity.
+   * @param options - optional cancellation.
+   * @returns a pinned read-only window, or `undefined` when this provider cannot serve it.
+   */
+  override async openReadWindow(id: SessionId, options?: SessionPersistenceOpenOptions): Promise<SessionReadWindow | undefined> {
+    options?.signal?.throwIfAborted()
+    await this.start()
+    const snapshot = await this.selected(id, options?.signal)
+    options?.signal?.throwIfAborted()
+    if (snapshot === undefined) return undefined
+    return await this.sqlite.openReadWindow(id, options?.signal)
   }
 
   async stat(id: SessionId, options?: SessionPersistenceStatOptions) {

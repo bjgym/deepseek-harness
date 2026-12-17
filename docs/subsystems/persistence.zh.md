@@ -4,7 +4,7 @@
 
 事件日志的**持久性 seam**。[session.md](session.zh.md) 描述了内存中的 `Session`：仅追加的 `SessionEvent` 日志即为真源。本页描述如何使该日志持久化：抽象的 `SessionPersistence` 服务、它的提供方模型与随产品交付的 JSONL 后端、flush 检查点、崩溃恢复，以及随日志一同存储的元数据头。日志承载的事件词汇在生成的[持久化日志事件目录](../persistence-catalog.zh.md)中逐项列举。
 
-该 seam 是一个[能力 seam](../glossary.zh.md#capability-seam)：一个抽象服务（[dsh-session-persistence](../../packages/session/session-persistence)，`ctx.sessionPersistence`）在现有 `SessionEvent` 上暴露 `create`/`open`/`stat`/`list`——**没有平行的持久化事件类型**——其中 `create` 与 `open` 返回逐会话的 `SessionHandle`（`read`/`append`/`flush`/`close`），它承载全部日志访问与单写者所有权。仓库随产品交付 [dsh-session-persistence-jsonl](../../packages/session/session-persistence-jsonl) 作为其 provider；仓库外 provider 可以实现同一服务约定。见 [session-persistence reference](../../packages/session/session-persistence/README.zh.md)。
+该 seam 是一个[能力 seam](../glossary.zh.md#capability-seam)：一个抽象服务（[dsh-session-persistence](../../packages/session/session-persistence)，`ctx.sessionPersistence`）在现有 `SessionEvent` 上暴露 `create`/`open`/`stat`/`list`，以及可选的 `openReadWindow` 有界历史能力——**没有平行的持久化事件类型**——其中 `create` 与 `open` 返回逐会话的 `SessionHandle`（`read`/`append`/`flush`/`close`），它承载全部日志访问与单写者所有权。仓库随产品交付 [dsh-session-persistence-jsonl](../../packages/session/session-persistence-jsonl) 作为其 provider；仓库外 provider 可以实现同一服务约定。见 [session-persistence reference](../../packages/session/session-persistence/README.zh.md)。
 
 ## `SessionHandle`——通向已存储会话的一条打开通道
 
@@ -100,6 +100,55 @@ interface SessionHandle extends AsyncDisposable {
 ```
 
 已创建的会话自 `create` 完成之刻起即可在本进程内被观察到，而后端可以把物理实体化（纯粹的优化）推迟到第一次 `append` 或 `flush`；其他进程只能看到已实体化的会话，一个在崩溃前从未实体化的会话等于从未存在。
+
+<a id="bounded-history-windows"></a>
+
+## 有界历史窗口
+
+`ctx.sessionPersistence.openReadWindow(id, options?)` 是用于有界历史读取的可选能力。它返回固定在单个已存 header、继承 cut 与已存 `eventCount` 上的窗口；后端不能以这种方式服务该 Session 时返回 `undefined`。`read(offset, length)` 只物化请求范围，且绝不会观察到后续追加。窗口本身不验证其完整前缀：需要跨事件证明的调用方可以通过 surface validator（例如 `SessionQuery.validateStoredHistorySurface`）重放该固定前缀，或使用完整 observation。存在活跃写入者时，固定的事件计数是打开时已存储的前缀；已接受但尚未存储的事件不包括在内。SQLite provider 服务内联 Session（包括活跃写入者的已提交前缀），并拒绝已归档的 Session。JSONL provider 服务当前格式、未 seeded、Zstandard 编码的日志（包括活跃写入者的已持久化前缀），但不服务撕裂或恢复尾部；其他 JSONL 表示不返回窗口。打开后的表示变化（例如归档）会使后续读取以 `SessionReadWindowUnavailableError` 拒绝。
+
+```ts type-equiv
+/**
+ * One bounded, read-only window onto a stored Session's historical event log.
+ * Opening pins the header, inherited cut, and stored event count, so reads
+ * never observe later appends. When an active writer holds the Session, that
+ * count is the stored prefix at open; events accepted but not yet stored are
+ * excluded. A window materializes only the requested range;
+ * it does not validate complete-prefix surface transitions by itself, so callers
+ * that need cross-event proof replay the window through a surface validator or
+ * use a complete observation.
+ */
+interface SessionReadWindow extends AsyncDisposable {
+  /** Logical Session identity this window addresses. */
+  readonly id: SessionId
+  /** Stored header fixed at window open. */
+  readonly header: SessionHeader
+  /** Exact fork-inherited prefix length stored with the log. */
+  readonly inheritedEventCount: SessionLogOffset
+  /** Number of stored events at the window's pinned cut. */
+  readonly eventCount: SessionLogOffset
+
+  /**
+   * Read a slice of the pinned stored prefix.
+   * @param offset - first logical event seq to include; defaults to `0`.
+   * @param length - maximum number of events to return; clamped to the pinned
+   *   cut. An offset at or past the pinned cut returns an empty list.
+   * @param options - optional cancellation.
+   * @returns the caller-owned outer slice plus the ownership state of its event values.
+   * @throws {SessionHandleClosedError} after the window has been closed.
+   * @throws {SessionReadWindowUnavailableError} when the stored representation
+   *   can no longer serve the pinned window.
+   */
+  read(offset?: number, length?: number, options?: SessionHandleReadOptions): Promise<SessionHandleReadResult>
+
+  /**
+   * Release the window. Idempotent, asynchronous, and deliberately not cancellable.
+   */
+  close(): Promise<void>
+}
+```
+
+Source: [`packages/session/session-persistence/src/handle.ts`](../../packages/session/session-persistence/src/handle.ts)
 
 ## flush 检查点
 
@@ -396,6 +445,20 @@ abstract create(header: SessionHeader, options?: SessionPersistenceCreateOptions
  * @throws {SessionAlreadyOwnedError} for `write` when ownership is taken.
  */
 abstract open(id: SessionId, access: SessionAccess, options?: SessionPersistenceOpenOptions): Promise<SessionHandle>
+
+/**
+ * Open a read-only window over one stored Session's history, pinned to its
+ * header, inherited cut, and event count. A backend that cannot serve the
+ * requested Session from bounded reads returns `undefined`; callers use the
+ * existing `stat` and complete-observation paths for availability and
+ * unsupported representations. The default implementation advertises no
+ * bounded-read capability. With an active writer, a provider may pin only the
+ * prefix it has stored at open; accepted events not yet stored are excluded.
+ * @param id - stored Session identity.
+ * @param options - optional cancellation.
+ * @returns a pinned window, or `undefined` when bounded reads are unavailable.
+ */
+openReadWindow( id: SessionId, options?: SessionPersistenceOpenOptions, ): Promise<SessionReadWindow | undefined>
 
 /**
  * Flush every active write handle owned by this service instance in one

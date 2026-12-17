@@ -112,6 +112,8 @@ export function detached(data: SessionData): SessionInterface {
 
 `validateSessionLog(header, events?, inheritedEventCount?, eventState?, projections?)` runs every check that constructing a Session performs, in the same two-phase order and with the same errors as that construction, without constructing one. Without `eventState` it checks borrowed seed values that were copied before validation; with `detached` or `shared-frozen` it validates and deeply freezes the adopted header in place and leaves events uncopied. The Session identity comes from `header.id`, and no in-memory inherited marker is appended. `checkSessionLog` in `dsh-session` runs the header, event-envelope, sequence, and inherited-cut checks; surface replay runs afterwards, when the Session is constructed or inside `validateSessionLog`, so a log that is invalid in several places can report a different first error than an interleaved per-event check.
 
+`ctx.sessions.createStoredSurfaceValidator()` replays surface transitions over a complete stored log supplied in ascending chunks using the store's registered message projections, and retains only the current surface event bodies and request headers. It validates surface metadata, replacements, source citations, message-projection transitions, and developer header references without requiring a complete in-memory log. It does not perform the header or event-envelope checks of `validateSessionLog`; a stored-window reader validates each chunk's records and uses this validator for cross-event surface proof.
+
 <a id="append-and-derive"></a>
 
 ### Append and derive
@@ -130,7 +132,7 @@ The [log format](../session/README.md#event-types-and-the-log-format) defines th
 
 ### Read the log
 
-`session.seq` reads the current log length without materializing an array, and `session.eventAt(seq)` reads one accepted, deeply frozen event by sequence number. `session.snapshotEvents(fromSeq?, toSeqExclusive?)` materializes a frozen, stable snapshot of a half-open range; a complete current snapshot is cached until the next append. `eventAt()`, `snapshotEvents()`, and `ownEvents()` are deprecated: existing logic may remain unmigrated for now, but new production calls are prohibited. Repository test files may use these three readers under their scoped lint allowance ([policy](../../../docs/defensive-patterns/conversation-and-session.md)). Callers that only need a length use `seq`.
+`session.seq` reads the current log length without materializing an array, and `session.eventAt(seq)` reads one accepted, deeply frozen event by sequence number. `session.snapshotEvents(fromSeq?, toSeqExclusive?)` materializes a frozen, stable snapshot of a half-open range; a complete current snapshot is cached until the next append. A storage-backed data may release bodies covered by its stored prefix; `session.readEvents(fromSeq?, toSeqExclusive?)` serves those ranges from storage, while synchronous `eventAt()` and `snapshotEvents()` throw `HarnessError` code `SESSION_EVENT_UNAVAILABLE` for them. `session.releaseRetiredEvents(seqs)` releases exact originals no longer on the current surface after the caller awaits their replacement's durability barrier; it requires a shared data log and reports false when the data has no storage-backed release capability. A surface replacement drops cached derived messages so retired event data can be collected. `eventAt()`, `snapshotEvents()`, and `ownEvents()` are deprecated: existing logic may remain unmigrated for now, but new production calls are prohibited. Repository test files may use these three readers under their scoped lint allowance ([policy](../../../docs/defensive-patterns/conversation-and-session.md)). Callers that only need a length use `seq`.
 
 <a id="write-experimental-plugin-records"></a>
 
@@ -180,7 +182,7 @@ The package is built on event sourcing: a `Session` is an append-only log of typ
 |---|---|
 | [`src/index.ts`](src/index.ts) | Plugin entry: `SessionStore` service, Session construction lifecycle, and `flush` |
 | [`src/surface.ts`](src/surface.ts) | Ordered surface projection, replacement validation, `foldSurface` |
-| [`src/validation.ts`](src/validation.ts) | `validateSessionLog`: the checks of Session construction without a Session |
+| [`src/validation.ts`](src/validation.ts) | `validateSessionLog`: the checks of Session construction without a Session; the internal factory behind `ctx.sessions.createStoredSurfaceValidator()` |
 | [`src/request-header.ts`](src/request-header.ts) | `request/header` folding and reconstruction |
 | [`src/tool-history.ts`](src/tool-history.ts) | Tool definitions and updates reconstructed from request headers and developer messages |
 | [`src/preparation.ts`](src/preparation.ts) | `SessionPreparation`: ownership of one unpublished Session |

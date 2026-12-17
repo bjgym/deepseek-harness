@@ -41,7 +41,7 @@ Client journal 在发布 follow 快照、live entry 或历史页之前验证当�
 
 每个 Remote 端点都受访问控制：principal 不是 owner 的 Peer 只有在本次调用访问的每个资源上，该 principal kind 在 [`dsh-api-remote-access`](../remote-access/README.zh.md) 中的 policy 都有某个 binding 授予列出该 action 的 role 时，才能调用该端点。控制器注入 `remoteAccess`，并经 `typert.resources` 为 `session` 资源种类登记默认 resolver。它读取具名 `sessionId` 参数，否则读取第一个对象参数的 `sessionId` 或 `address`；无关字符串参数不指明 Session。对象同时包含 `sessionId` 和 `address` 时无效，即使两者指向同一 Session。`session/events`、已弃用的 `session/page`、`session/observeEvent` 与 `session/follow` 使用该 resolver：对普通 Session 地址读 `address.sessionId`，对 subagent 地址读 `address.childSessionId`；父会话的访问权是否覆盖其子会话由 policy 决定。`session/projections`、`session/observeProjections`、`session/state`、`session/observeState` 与 `session/wait` 从 `request.sessionId` 读取会话资源，因此每次调用与订阅都只点名它可读的会话。`session/list`、`session/search` 与 `session/control` 不读取资源，其调用访问 `global` 资源，需要 `global` role；对非 owner 调用方，`session/list` 只返回其 Session 被 `ctx.remoteAccess.allows()` 按同一 action 允许的行，`session/search` 只返回这类 Session 的命中，`session/control` 也只返回这类 Session 的 baseline projection 与 projection 帧，因此该 action 也要列在 `session` role 中；owner 的结果不过滤。`session/prompt` 在其 Remote 方法内构造持久的 `user-rpc` 消息 source，且只为非 owner 调用方记录经 `principalOf(this.ctx.invocation)` 读取的 `principal`；不带 `principal` 的 source 属于 owner。
 
-`events` 从一个持久切点读取一页时间正序的记录，返回记录、`hasMore` 和包含末项的 `cursor`；省略 `throughSeq` 时选取观察到的日志末尾，兼容的 `page` 方法提供同样的读取，但入口已弃用。`events`、`observeEvent` 和 `follow` 接收 Address，投影和状态操作接收 Session ID。分页读取与 Follow 开场会校验传入的 Address。纯 `observeEvent` 和 `observeProjections` 订阅既不获取 Observation，也不确认实体存在：其 `ready` 帧不携带快照游标。
+`events` 从一个持久切点读取一页时间正序的记录，返回记录、`hasMore` 和包含末项的 `cursor`；省略 `throughSeq` 时选取观察到的日志末尾，兼容的 `page` 方法提供同样的读取，但入口已弃用。`events`、`observeEvent` 和 `follow` 接收 Address，投影和状态操作接收 Session ID。分页读取与 Follow 开场会校验传入的 Address。纯 `observeEvent` 和 `observeProjections` 订阅既不获取 Observation，也不确认实体存在：其 `ready` 帧不携带快照游标。订阅在挂载后追赶一个后续创建的 Session 时，会通过该 Session 的存储支撑范围读取获取该范围，因此已释放的事件体仍可取得。
 
 列表行在状态可用时携带 `formatStatus`，Client 无需请求其投影即可识别需要迁移的 Session。
 
@@ -75,6 +75,8 @@ Fork 将 `atSeq` 选定的含边界事件前缀（包括开放轮次内的截点
 `loadThrough(seq)` 在共享目标被覆盖或加载结束前私下保留较早页面，随后把成功取得的页面按顺序作为一次前插发布。历史加载期间实时事件仍然可见。后续页面失败时保留已成功取得的部分；历史窗口被替换时丢弃被替换窗口的暂存页面。普通 `loadOlder()` 准备并消费 Host 选取的一页；传入 `{ deferConsumption: true }` 时保留这一页，直到 `consumeOlder()` 同步发布。暂存页阻止重复普通请求，但不阻止实时事件。`historyLoadStatus` 区分 `idle`、`loading`、`pendingConsumption` 和 `error`；`loadingOlder` 从 `loading` 派生，包含 Turn 跳转。失败和无进展页面允许明确重试，不伪装成历史耗尽。`historyWasPartial` 在客户端 Session 生命周期内记住可见窗口曾不完整，重连保留，但不持久化呈现状态。
 
 Client 的首次 `follow`、重连首屏与 `loadOlder()` 至少请求 50 条以 append 方式追加的 `user/message` 和 `assistant/message` 事件，并向前跨过至少两个 `turn/start`，其中包含已加载窗口开头尚未补齐的轮次。Host 在首次同时满足两个下限的轮次开头停止；若先达到 500 条计数消息、历史已耗尽或配置的 `historyPageBytes` 编码字节预算，则立即返回。Steering 不增加轮次分界。区间内的其他事件随页返回，但不计入消息预算。分页和 follow 请求可选的 `turnWindow` 在 `maxMessages` 上限内指定这两个下限。`loadThrough()` 复用相同规则，仅将每页消息数下限设为 200；500 条上限不限制整次跳转。不带 `turnWindow` 的请求保留按消息对齐的分页方式。字节预算触发切页或 follow opening 时，切点可位于任意记录边界，但不会拆分以 append 方式追加消息的 source 组；replacement 消息的 `sourceEventSeqs` 列出它覆盖的范围，这些事件不与其组成同一页组。单条记录或以 append 方式追加消息的 source 组自身超出预算时仍整条返回，`hasMore` 表示仍有更早记录。
+
+普通冷 Session 的历史页会先尝试 `ctx.sessionQuery.openStoredHistoryWindow`。提供方能够提供固定窗口、Session 仍未实时且已存尾部平衡时，切页会在有界范围上复用相同的消息、轮次和字节规则；实时 Session、不支持的表示，以及超出固定窗口的切点，改用 observation 路径。所选记录携带跨事件 surface 或 projection 元数据时，会通过 `ctx.sessionQuery.validateStoredHistorySurface` 针对完整固定前缀进行校验；校验失败时同样回退到 observation 路径。当前 JSONL 提供方为当前格式、未 seeded、Zstandard 编码的日志提供窗口，包括活跃写入者的已持久化前缀，但撕裂尾部仍会回退；冷历史页仍要求 Session 本身处于冷状态。存储窗口无法提供页面后，以及实时历史页和 Follow opening 中，Host 通过已取得 observation 数据上的固定范围窗口生成页面；所选记录携带跨事件 surface 或 projection 元数据时，会通过同一校验器流式校验固定前缀，范围读取不可用或校验失败时回退到按固定切点通过 observation 数据执行的完整读取。Follow opening 仍为精确 projection 取得完整 observation，该 observation 继续作为缺失、损坏、投影与不可读范围的兜底权威。
 
 队列编辑仅允许用非空文本替换待处理内容。
 
@@ -133,7 +135,7 @@ Blockquote 作为普通 prompt 文本传递，不携带 quote 元数据。本地
 
 - 单个摘要、查询提供方自身的枚举、最终排序和响应序列化都可能超出列表时间片目标；它不是 Host 延迟的硬上限。
 - 图片字节上限不校验解码后的尺寸或像素数。
-- `historyPageBytes` 是软页预算。单条记录或以 append 方式追加消息的 source 组自身超出预算时仍整条返回；replacement 消息的 `sourceEventSeqs` 列表不构成同一页组；follow 的固定字段（header、projections 与 assistant stream 基线）不拆分。硬传输上限是 Gateway 的 `streamFrameBytes`：页内最新的单条记录或 source 组超出该上限时，其流以 `gateway/downlink-overflow` 失败，而不会拆分该记录。
+- `historyPageBytes` 是软页预算。单条记录或以 append 方式追加消息的 source 组自身超出预算时仍整条返回；replacement 消息的 `sourceEventSeqs` 列表不构成同一页组；follow 的固定字段（header、projections 与 assistant stream 基线）不拆分。
 - follow 恢复失败会对调用方可见，而不会无限重试。
 - 浏览器原始字节上传使用一次不带断点续传偏移的流式 HTTP 请求；重试会从第零字节重新传输整个文件。
 - Fork 标题递增会在 Host 规范化候选标题之前，先将其与客户端列表比较：同一来源的并发 Fork，或被 Host 按字节上限截断的标题，仍可能产生重复标题。

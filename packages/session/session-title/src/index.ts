@@ -16,7 +16,7 @@ import type {
   Session,
   SessionEvent,
 } from '@deepseek-ai/dsh-session'
-import { SessionSeq } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import type { ProjectionDefinition, ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-agent'
@@ -655,12 +655,14 @@ export class SessionTitleService extends Service {
       this.assertCurrent(session, work)
       await this.ensureFallback(session)
       this.assertCurrent(session, work)
-      // One snapshot supplies both inputs: messages stop at the scheduled
-      // watermark, while the current title is not bounded by that watermark.
-      // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-      const events = session.snapshotEvents()
+      // Messages stop at the scheduled watermark; the title snapshot
+      // projection supplies the current title, which is not bounded by it.
+      const events = await session.readEvents(
+        undefined,
+        SessionLogOffset(work.throughSeq + 1),
+      )
       const messages = collectSessionTitleMessages(events, work.throughSeq)
-      const currentTitle = foldSessionTitle(events)
+      const currentTitle = this.get(session)
       const result = await work.registration.provider.generate({
         session,
         messages,

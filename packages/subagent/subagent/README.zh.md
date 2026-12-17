@@ -149,7 +149,7 @@ kind: "package-reference"
 <a id="restoring-child-composition"></a>
 ### 恢复子级组装
 
-冷恢复从目标的 `agentPreset` 投影或创建 header 读取已保存的 preset 并挂载，不读取创建者当前组装。已保存的 preset 缺失或损坏时拒绝恢复。原始 subagent 提供方不必仍然注册。
+冷恢复从目标的 `agentPreset` 投影或创建 header 读取已保存的 preset 并挂载，不读取创建者当前组装。已保存的 preset 缺失或损坏时拒绝恢复。原始 subagent 提供方不必仍然注册。冷恢复通过 observation 数据的存储支撑范围读取子级的已提交事件，因此已释放的事件体不必仍然常驻。
 
 没有保存 preset 的目标使用宿主组装。保存了 persona 或工具限制的历史 descriptor 在 preset 组装后重新应用它们。持久权限策略从目标自身日志回放。恢复使用当前注册的 preset 定义，不跨重启保留旧代际。
 

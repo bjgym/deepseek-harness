@@ -89,8 +89,9 @@ export class SessionCorpus {
   /**
    * Load one logical source, preferring a detached live snapshot.
    *
-   * A known live target never consults persistence, so an optional backend's
-   * failure cannot make current in-memory history unreadable.
+   * A known live target reads its own data, so an optional backend's failure
+   * cannot make resident history unreadable. Released bodies are restored
+   * through the data's storage-backed range capability.
    * @param sessionId - session to resolve.
    * @param signal - optional cancellation for persisted source resolution.
    * @returns detached live-preferred header and events.
@@ -99,7 +100,7 @@ export class SessionCorpus {
     signal?.throwIfAborted()
     const live = this._ctx.sessions.get(sessionId)
     if (live !== undefined) {
-      const snapshot = snapshotLive(live)
+      const snapshot = await snapshotLive(live)
       signal?.throwIfAborted()
       return snapshot
     }
@@ -112,7 +113,7 @@ export class SessionCorpus {
     signal?.throwIfAborted()
     const attached = this._ctx.sessions.get(sessionId)
     if (attached !== undefined) {
-      const snapshot = snapshotLive(attached)
+      const snapshot = await snapshotLive(attached)
       signal?.throwIfAborted()
       return snapshot
     }
@@ -150,7 +151,7 @@ export class SessionCorpus {
       if (session === undefined) {
         unresolved.push(id)
       } else {
-        resolved.set(id, projectSource(id, sourceLive(session), project, signal))
+        resolved.set(id, await projectLive(id, session, project, signal))
       }
     }
     if (unresolved.length === 0) return orderedResults(ids, resolved)
@@ -181,7 +182,7 @@ export class SessionCorpus {
         const attached = this._ctx.sessions.get(sessionId)
         resolved.set(sessionId, attached === undefined
           ? { sessionId, status: 'rejected', reason: notFound(sessionId) }
-          : projectSource(sessionId, sourceLive(attached), project, signal))
+          : await projectLive(sessionId, attached, project, signal))
         return
       }
       try {
@@ -190,7 +191,7 @@ export class SessionCorpus {
         signal?.throwIfAborted()
         const attached = this._ctx.sessions.get(sessionId)
         if (attached !== undefined) {
-          resolved.set(sessionId, projectSource(sessionId, sourceLive(attached), project, signal))
+          resolved.set(sessionId, await projectLive(sessionId, attached, project, signal))
           return
         }
         assertSessionHeadersCompatible(loaded.header, listed)
@@ -249,9 +250,29 @@ function projectSource<Value>(
   }
 }
 
-function sourceLive(session: Session): LogicalSessionSource {
-  // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-  return { header: session.header, events: session.snapshotEvents() }
+/**
+ * Read one live source and run a synchronous projection over its event cut.
+ * @param sessionId - logical Session identity.
+ * @param session - live Session owned by this Host.
+ * @param project - synchronous fold that owns or clones every retained value.
+ * @param signal - shared cancellation.
+ * @returns the projected value or a contained source/projection failure.
+ */
+async function projectLive<Value>(
+  sessionId: SessionId,
+  session: Session,
+  project: (source: LogicalSessionSource) => Value,
+  signal?: AbortSignal,
+): Promise<LogicalProjectionResult<Value>> {
+  try {
+    signal?.throwIfAborted()
+    const source: LogicalSessionSource = { header: session.header, events: await session.readEvents() }
+    signal?.throwIfAborted()
+    return projectSource(sessionId, source, project, signal)
+  } catch (error: unknown) {
+    if (signal?.aborted) signal.throwIfAborted()
+    return { sessionId, status: 'rejected', reason: error }
+  }
 }
 
 function orderedResults<Value>(
@@ -301,12 +322,11 @@ async function inspectPersisted(
   }
 }
 
-function snapshotLive(session: Session): LogicalSession {
+async function snapshotLive(session: Session): Promise<LogicalSession> {
   return {
     header: structuredClone(session.header),
     inheritedEventCount: session.inheritedEventCount,
-    // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-    events: session.snapshotEvents().map(event => structuredClone(event)),
+    events: (await session.readEvents()).map(event => structuredClone(event)),
   }
 }
 

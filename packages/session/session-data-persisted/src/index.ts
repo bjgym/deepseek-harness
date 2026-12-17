@@ -1,7 +1,8 @@
 /**
- * Persisted SessionData service (`ctx.sessionData`): Session events stay in
- * memory and are stored through the session persistence backend resolved in
- * the service's domain at each call. Persisted states are read back from the
+ * Persisted SessionData service (`ctx.sessionData`): Session events start in
+ * memory, are stored through the session persistence backend resolved in the
+ * service's domain at each call, and can be released from memory once a
+ * bounded stored prefix covers them. Persisted states are read back from the
  * projection cache resolved the same way: a read open seeds the data's state
  * cells from the rows the cache accepts for it, folding each seeded key to the
  * log end to validate its row (a row its key cannot fold through the log is
@@ -21,7 +22,9 @@ import type {
   SessionStateKeySelection, SessionStateSnapshot,
 } from '@deepseek-ai/dsh-session-data'
 import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
-import type { SessionAccess, SessionHandle, SessionHandleReadResult } from '@deepseek-ai/dsh-session-persistence'
+import type {
+  SessionAccess, SessionHandle, SessionHandleReadResult, SessionPersistence,
+} from '@deepseek-ai/dsh-session-persistence'
 import type { CachedSnapshotOptions } from '@deepseek-ai/dsh-session-projection-cache'
 import { validateSessionLog } from '@deepseek-ai/dsh-session-store'
 import { ReadonlyPersistedSessionData, PersistedSessionData } from './data.ts'
@@ -52,7 +55,11 @@ export class PersistedSessionDataService extends SessionDataService {
       ...parentSource === undefined ? {} : { parentSource: { ...parentSource, events: log.events } },
       ...signal === undefined ? {} : { signal },
     })
-    return new PersistedSessionData(log, this, { handle, storedCount: parentSource === undefined ? 0 : log.events.length })
+    return new PersistedSessionData(log, this, {
+      handle,
+      storedCount: parentSource === undefined ? 0 : log.events.length,
+      openReadWindow: () => persistence.openReadWindow(log.header.id),
+    })
   }
 
   open(id: SessionId, options: SessionDataWriteOptions): Promise<SessionData>
@@ -70,8 +77,16 @@ export class PersistedSessionDataService extends SessionDataService {
     return persistence.open(id, access, signal === undefined ? {} : { signal })
   }
 
+  /** Resolve the persistence instance this write open binds, including for later bounded reads. */
+  private persistenceFor(id: SessionId): SessionPersistence {
+    const persistence = this.ctx.get('sessionPersistence')
+    if (persistence === undefined) throw new SessionPersistenceNotFoundError(id)
+    return persistence
+  }
+
   private async openWrite(id: SessionId, signal: AbortSignal | undefined): Promise<SessionData> {
-    const handle = await this.openHandle(id, 'write', signal)
+    const persistence = this.persistenceFor(id)
+    const handle = await persistence.open(id, 'write', signal === undefined ? {} : { signal })
     try {
       // The read, crash repair, and closer write of the agent loop's resume
       // path. Semantic crash repair belongs above storage: persistence returns
@@ -84,7 +99,11 @@ export class PersistedSessionDataService extends SessionDataService {
         id, structuredClone(handle.header), [...read.events, ...closers], handle.inheritedEventCount, read.eventState,
       )
       if (closers.length > 0) await handle.append(closers)
-      return new PersistedSessionData(log, this, { handle, storedCount: log.events.length })
+      return new PersistedSessionData(log, this, {
+        handle,
+        storedCount: log.events.length,
+        openReadWindow: () => persistence.openReadWindow(id),
+      })
     } catch (error: unknown) {
       await handle.close().catch((_closeError: unknown) => {
         // The open failure remains primary when releasing the write handle fails.

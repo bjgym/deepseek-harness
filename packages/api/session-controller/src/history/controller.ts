@@ -2,12 +2,15 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { SessionLogOffset, SessionSeq, isAppendSurfaceEvent } from '@deepseek-ai/dsh-session'
-import type { SessionId, SessionEvent } from '@deepseek-ai/dsh-session'
+import type { SessionId, SessionEvent, SessionSeqCursor } from '@deepseek-ai/dsh-session'
+import type {
+  SessionHandleReadOptions, SessionHandleReadResult, SessionReadWindow,
+} from '@deepseek-ai/dsh-session-persistence'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import {
   DEFAULT_HISTORY_PAGE_BYTES, DEFAULT_MAX_MESSAGES, historyRecordBudget, paginate, pageRecords, entryFor,
-  addressId, validateHistoryWindow, validateAddress, rejectNotFound,
+  addressId, validateHistoryWindow, validateAddress, rejectNotFound, historyFromStoredWindow, storedHistoryCursor,
 } from '../history.ts'
 import { EventListener, ProjectionListener } from './listener.ts'
 import { SessionAssistantStreamsListener } from './assistant-stream.ts'
@@ -16,6 +19,9 @@ import type {
   SessionObserveEventRequest, SessionProjectionsRequest, SessionProjectionFrame,
   SessionAddress, SessionProjectionBaseline, SessionProjectionValues, SessionProjectionsValue, SessionWaitOutput, SessionHistoryRecord,
 } from '../types.ts'
+
+/** Internal backward-scan batch for assistant output; changes read batching, not output order. */
+const ASSISTANT_OUTPUT_SCAN_EVENTS = 64
 
 
 /** Session snapshots do not share lifetime with passive subscriptions. */
@@ -53,15 +59,78 @@ export class HistoryController {
   async events(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage> {
     const spec = resolveHistoryRequest(request)
     try {
+      if (request.address.kind === 'session') {
+        const stored = await this.storedHistoryPage(request, spec, signal)
+        if (stored !== undefined) return stored
+      }
       return await this.usingObservation({ sessionId: addressId(request.address), projection: request.address.kind === 'subagent' }, signal, (observation) => {
         validateObservationAddress(request.address, observation)
         const frame = { cursor: observation.cursor, records: [], hasMore: false }
         const fixedBytes = Buffer.byteLength(JSON.stringify(frame), 'utf8')
-        return history(observation, spec, this.recordBudget(fixedBytes))
+        return historyFromObservation(
+          observation,
+          spec,
+          this.recordBudget(fixedBytes),
+          signal,
+          window => this.ctx.sessionQuery.validateStoredHistorySurface(window, signal),
+        )
       })
     } catch (error: unknown) {
       if (remoteErrorOf(error)?.code === 'session/not-found') rejectNotFound(request.address)
       throw error
+    }
+  }
+
+  /**
+   * Try to serve one ordinary Session page from a pinned stored history window.
+   * @param request - Session identity and page window.
+   * @param spec - validated page request with an explicit message budget.
+   * @param signal - read cancellation.
+   * @returns the stored-window page, or `undefined` when the complete observation path is required.
+   */
+  private async storedHistoryPage(
+    request: SessionPageRequest,
+    spec: SessionPageRequest & { readonly maxMessages: number },
+    signal: AbortSignal,
+  ): Promise<SessionEventsPage | undefined> {
+    if (request.address.kind !== 'session') return undefined
+    const sessionId = request.address.sessionId
+    if (this.ctx.sessions.get(sessionId) !== undefined) return undefined
+    let window: SessionReadWindow | undefined
+    try {
+      window = await this.ctx.sessionQuery.openStoredHistoryWindow(sessionId, signal)
+    } catch (error: unknown) {
+      if (signal.aborted) throw cancelledHistoryRead(error)
+      return undefined
+    }
+    if (window === undefined) return undefined
+    const readable = window
+    try {
+      if (window.header.cwd === undefined) rejectNotFound(request.address)
+      validateAddress(request.address, window.header, window.inheritedEventCount, undefined)
+      const cursor = storedHistoryCursor(window.eventCount, spec)
+      if (cursor === undefined) return undefined
+      const frame = { cursor, records: [], hasMore: false }
+      const fixedBytes = Buffer.byteLength(JSON.stringify(frame), 'utf8')
+      let page: SessionEventsPage | undefined
+      try {
+        page = await historyFromStoredWindow(
+          window,
+          spec,
+          cursor,
+          this.recordBudget(fixedBytes),
+          signal,
+          () => this.ctx.sessionQuery.validateStoredHistorySurface(readable, signal),
+        )
+      } catch (error: unknown) {
+        if (signal.aborted) throw cancelledHistoryRead(error)
+        return undefined
+      }
+      if (signal.aborted) throw cancelledHistoryRead(signal.reason)
+      if (page === undefined || this.ctx.sessions.get(sessionId) !== undefined) return undefined
+      return page
+    } finally {
+      await window.close()
     }
   }
 
@@ -145,18 +214,28 @@ export class HistoryController {
   async assistantOutput(
     sessionId: SessionId, afterSeq: number, throughSeq: number, maxMessages: number, signal: AbortSignal,
   ): Promise<SessionWaitOutput> {
-    return this.usingObservation({ sessionId, projection: false }, signal, (observation) => {
+    return this.usingObservation({ sessionId, projection: false }, signal, async (observation) => {
       if (throughSeq > observation.cursor) {
         throw new RemoteError('gateway/internal', 'Session history no longer covers the wait cursor', {})
       }
       const records: SessionHistoryRecord[] = []
-      // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-      const events = observation.events
-      for (let index = throughSeq; index > afterSeq; index--) {
-        const event = events[index] as SessionEvent
-        if (event.type !== 'assistant/message' || !isAppendSurfaceEvent(event)) continue
-        if (records.length === maxMessages) return { records, truncated: true }
-        records.push(entryFor(event))
+      const start = Math.max(afterSeq + 1, 0)
+      let end = throughSeq + 1
+      while (end > start) {
+        throwIfHistoryCancelled(signal)
+        const chunkStart = Math.max(start, end - ASSISTANT_OUTPUT_SCAN_EVENTS)
+        const events = await observation.data.readEvents(
+          SessionLogOffset(chunkStart),
+          SessionLogOffset(end),
+        )
+        throwIfHistoryCancelled(signal)
+        for (let index = events.length - 1; index >= 0; index -= 1) {
+          const event = events[index] as SessionEvent
+          if (event.type !== 'assistant/message' || !isAppendSurfaceEvent(event)) continue
+          if (records.length === maxMessages) return { records, truncated: true }
+          records.push(entryFor(event))
+        }
+        end = chunkStart
       }
       return { records, truncated: false }
     })
@@ -215,6 +294,25 @@ export class HistoryController {
 }
 
 /**
+ * Map a stored-window cancellation to the history read's wire error.
+ * @param error - cancellation cause.
+ * @returns the public cancelled error.
+ */
+function cancelledHistoryRead(error: unknown): RemoteError {
+  return new RemoteError(
+    'gateway/cancelled',
+    error instanceof Error ? error.message : 'Session read was cancelled',
+    {},
+    { cause: error },
+  )
+}
+
+/** Throw the public cancellation error when a history read's caller signal is aborted. */
+function throwIfHistoryCancelled(signal: AbortSignal): void {
+  if (signal.aborted) throw cancelledHistoryRead(signal.reason)
+}
+
+/**
  * Validate an Address against the exact read used by a Controller.
  * @param address - caller-supplied Session address.
  * @param observation - borrowed read; subagent addresses require projections.
@@ -231,19 +329,161 @@ export function validateObservationAddress(address: SessionAddress, observation:
  * @param maxRecordsBytes - optional encoded-byte budget for the records array.
  * @returns a chronological page at the requested cut.
  */
-export function history(
+function observationCursor(
   observation: SessionObservation,
-  request: Omit<SessionPageRequest, 'address'> & { readonly maxMessages: number },
-  maxRecordsBytes?: number,
-): SessionEventsPage {
+  request: Pick<SessionPageRequest, 'throughSeq'>,
+): SessionSeqCursor {
   const cursor = request.throughSeq === undefined ? observation.cursor
     : request.throughSeq === -1 ? -1 : SessionSeq(request.throughSeq)
   if (cursor > observation.cursor) {
     throw new RemoteError('gateway/bad-request', `session history cut ${String(cursor)} exceeds ${String(observation.cursor)}`, {})
   }
+  return cursor
+}
+
+/** Pinned range window over one borrowed observation's data view. */
+class ObservationReadWindow implements SessionReadWindow {
+  private readonly count: number
+
+  constructor(private readonly observation: SessionObservation) {
+    this.count = observation.cursor + 1
+  }
+
+  get id() {
+    return this.observation.header.id
+  }
+
+  get header() {
+    return this.observation.header
+  }
+
+  get inheritedEventCount() {
+    return this.observation.inheritedEventCount
+  }
+
+  get eventCount(): SessionLogOffset {
+    return SessionLogOffset(this.count)
+  }
+
+  async read(
+    offset = 0,
+    length = Number.MAX_SAFE_INTEGER,
+    options?: SessionHandleReadOptions,
+  ): Promise<SessionHandleReadResult> {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
+      throw /* plain-error: the range window mirrors SessionHandle.read argument validation. */ new RangeError('read offset and length must be non-negative safe integers')
+    }
+    options?.signal?.throwIfAborted()
+    const start = Math.min(offset, this.count)
+    const events = await this.observation.data.readEvents(
+      SessionLogOffset(start),
+      SessionLogOffset(start + Math.min(length, this.count - start)),
+    )
+    options?.signal?.throwIfAborted()
+    return { eventState: 'shared-frozen', events }
+  }
+
+  close(): Promise<void> {
+    return Promise.resolve()
+  }
+
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close()
+  }
+}
+
+/**
+ * Convert one observation to a page using bounded range reads. Pages with
+ * cross-event surface metadata use the supplied streaming surface validator;
+ * without one, or when a range read or validation fails, the page falls back
+ * to a complete read through the observation data.
+ * @param observation - exact read cut owned by the caller.
+ * @param request - validated page window and optional inclusive cut.
+ * @param maxRecordsBytes - optional encoded-byte budget for the records array.
+ * @param signal - read cancellation.
+ * @param validateCompleteSurface - optional streaming surface validation for
+ *   pages whose records need complete-prefix proof.
+ * @returns a chronological page at the requested cut.
+ */
+export async function historyFromObservation(
+  observation: SessionObservation,
+  request: Omit<SessionPageRequest, 'address'> & { readonly maxMessages: number },
+  maxRecordsBytes?: number,
+  signal?: AbortSignal,
+  validateCompleteSurface?: (window: SessionReadWindow) => Promise<void>,
+): Promise<SessionEventsPage> {
+  const cursor = observationCursor(observation, request)
+  const window = new ObservationReadWindow(observation)
+  try {
+    const page = await historyFromStoredWindow(
+      window,
+      request,
+      cursor,
+      maxRecordsBytes,
+      signal,
+      validateCompleteSurface === undefined ? undefined : () => validateCompleteSurface(window),
+    )
+    if (page !== undefined) return page
+  } catch {
+    if (signal !== undefined) throwIfHistoryCancelled(signal)
+    // The complete observation below owns pages with unavailable range reads.
+  } finally {
+    await window.close()
+  }
+  if (signal !== undefined) throwIfHistoryCancelled(signal)
+  return historyFromCompleteObservation(observation, request, maxRecordsBytes, signal)
+}
+
+/**
+ * Convert one borrowed observation to a page over its complete event snapshot.
+ * Callers that can await range reads use {@link historyFromObservation}.
+ * @param observation - exact read cut owned by the caller.
+ * @param request - validated page window and optional inclusive cut.
+ * @param maxRecordsBytes - optional encoded-byte budget for the records array.
+ * @returns a chronological page at the requested cut.
+ */
+export function history(
+  observation: SessionObservation,
+  request: Omit<SessionPageRequest, 'address'> & { readonly maxMessages: number },
+  maxRecordsBytes?: number,
+): SessionEventsPage {
+  const cursor = observationCursor(observation, request)
   const page = paginate(
     // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
     observation.events,
+    request.beforeSeq === undefined ? undefined : SessionLogOffset(request.beforeSeq),
+    request.maxMessages,
+    cursor,
+    request.turnWindow,
+    maxRecordsBytes,
+  )
+  return { cursor, records: pageRecords(page.events), hasMore: page.hasMore }
+}
+
+/**
+ * Convert one observation to a page after reading its complete log through the
+ * observation data. The cut stays at the observation's pinned cursor.
+ * @param observation - exact read cut owned by the caller.
+ * @param request - validated page window and optional inclusive cut.
+ * @param maxRecordsBytes - optional encoded-byte budget for the records array.
+ * @param signal - read cancellation.
+ * @returns a chronological page at the requested cut.
+ */
+async function historyFromCompleteObservation(
+  observation: SessionObservation,
+  request: Omit<SessionPageRequest, 'address'> & { readonly maxMessages: number },
+  maxRecordsBytes?: number,
+  signal?: AbortSignal,
+): Promise<SessionEventsPage> {
+  const cursor = observationCursor(observation, request)
+  if (signal !== undefined) throwIfHistoryCancelled(signal)
+  const events = await observation.data.readEvents(
+    undefined,
+    SessionLogOffset(observation.cursor + 1),
+  )
+  if (signal !== undefined) throwIfHistoryCancelled(signal)
+  const page = paginate(
+    events,
     request.beforeSeq === undefined ? undefined : SessionLogOffset(request.beforeSeq),
     request.maxMessages,
     cursor,

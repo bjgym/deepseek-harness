@@ -52,7 +52,7 @@ function sessionFakeFor() {
   } satisfies SessionBehaviorOverrides
 }
 
-async function bench(renderQuote = false) {
+async function bench(renderQuote = false, options: { defaultView?: string } = {}) {
   const runtime = await SlotTestRuntime.create()
   const rootUpload = vi.fn(() => Promise.resolve({
     ok: true as const,
@@ -121,7 +121,11 @@ async function bench(renderQuote = false) {
     </SessionProvider>
   ) : null)
 
-  const feature = await runtime.mount({ inject: [...inject], apply }, syncedConfig({ busyEnter: 'queue', maxConcurrentFileUploads: 2 }))
+  const feature = await runtime.mount({ inject: [...inject], apply }, syncedConfig({
+    busyEnter: 'queue',
+    maxConcurrentFileUploads: 2,
+    ...options.defaultView === undefined ? {} : { defaultView: options.defaultView },
+  }))
   if (renderQuote) await runtime.mount(messageQuotes)
   runtime.renderRoot()
   const entryOf = (key: 'main.conversation' | 'conversation.session' | 'conversation.session.header' | 'conversation.composer.bar') =>
@@ -823,5 +827,47 @@ describe('Conversation inject API', () => {
     removeBare()
     unsubscribe()
     await b.runtime.dispose()
+  })
+
+  it('marks only the configured default View as the launch fallback', async () => {
+    const configured = await bench(false, { defaultView: 'chat' })
+    const configuredSource = configured.viewSource(ROOT)
+    const removeConfiguredSummary = configured.slots.register(
+      { name: 'conversation.view', id: 'summary', order: -1 },
+      (() => null) as never,
+    )
+    const removeConfiguredChat = configured.slots.register(
+      { name: 'conversation.view', id: 'chat', order: 0 },
+      (() => null) as never,
+    )
+    await vi.waitFor(() => {
+      expect(configuredSource.getSnapshot()).toEqual([
+        { id: 'summary', label: 'summary' },
+        { id: 'chat', label: 'chat', fallback: true },
+      ])
+    })
+    removeConfiguredSummary()
+    removeConfiguredChat()
+    await configured.runtime.dispose()
+
+    const unregistered = await bench(false, { defaultView: 'removed-view' })
+    const unregisteredSource = unregistered.viewSource(ROOT)
+    const removeSummary = unregistered.slots.register(
+      { name: 'conversation.view', id: 'summary', order: -1 },
+      (() => null) as never,
+    )
+    const removeChat = unregistered.slots.register(
+      { name: 'conversation.view', id: 'chat', order: 0 },
+      (() => null) as never,
+    )
+    await vi.waitFor(() => {
+      expect(unregisteredSource.getSnapshot()).toEqual([
+        { id: 'summary', label: 'summary' },
+        { id: 'chat', label: 'chat' },
+      ])
+    })
+    removeSummary()
+    removeChat()
+    await unregistered.runtime.dispose()
   })
 })

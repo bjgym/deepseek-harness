@@ -97,6 +97,15 @@ export interface SessionFormatCodec {
   decodeHeader(value: unknown): SessionFormatHeader
   /** Create one row-at-a-time decoder with an explicit failure policy. */
   createDecoder(headerValue: unknown, recovery: SessionFormatRecovery): SessionFormatArtifactDecoder
+  /**
+   * Decode one physical event row whose sequence is supplied by a bounded storage index.
+   * Optional because historical packed-row codecs may not support partial decoding. Implementations
+   * validate row framing and the supplied sequence without complete-log recovery or inherited-cut rules.
+   * @param rowValue - physical JSON event row.
+   * @param expectedSeq - sequence the row must carry.
+   * @returns the decoded logical event.
+   */
+  decodeRowAt?: (rowValue: unknown, expectedSeq: number) => SessionFormatEvent
 }
 
 /** Stateful physical-row decoder used by streaming persistence restores. */

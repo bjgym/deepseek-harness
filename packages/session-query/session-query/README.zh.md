@@ -34,6 +34,8 @@ kind: "package-reference"
 | `listSessions()` | 每个逻辑会话，最新的在前，带 `live` 与 `persisted` 可用性标志及可选 `formatStatus` |
 | `getListMetadata(session)` | 实时或已准备的 Session 是否还没有 turn，及其最近一条人工提示词的时间 |
 | `readSession(id)` | 经过回放校验的完整原始事件日志，且不会让该会话变为实时 |
+| `openStoredHistoryWindow(id, signal?)` | 为合格的冷 Session 提供固定的有界历史窗口；需要完整观察时返回 `undefined` |
+| `validateStoredHistorySurface(window, signal?)` | 在已注册投影下按有界块校验固定存储历史前缀的 surface |
 | `filterSessions(filters)` | 匹配 AND 连接的元数据与可用性谓词的会话 |
 | `filterEvents(id, filters)` | 匹配元数据与字面文本谓词的语义事件文档 |
 | `readTitleSnapshots(ids)` | 每个会话的最新折叠标题，绑定到其来源 header |
@@ -105,22 +107,27 @@ kind: "package-reference"
 
 ### 语料库解析
 
-`SessionCorpus` 通过 fiber 绑定可选的 `ctx.sessionPersistence`，并实时优先解析每次读取：已知实时目标直接快照，不查询持久化；否则先列出会话，再通过短生命周期的读取句柄完整读出日志，并在克隆前重新检查是否出现实时挂载。写入者在轮次中途崩溃的冷日志用 `interruptedTurnClosers` 在内存中补齐——读取从不修改持久化。列表与加载观察之间会断言 header 兼容性。批量标题读取执行一次元数据列表与有界并发读取，把逐会话失败隔离，而取消会拒绝整个批次。
+`SessionCorpus` 通过 fiber 绑定可选的 `ctx.sessionPersistence`，并实时优先解析每次读取：已知实时目标从自己的数据读取，已释放的事件体由该数据经存储支撑的范围读取恢复；否则先列出会话，再通过短生命周期的读取句柄完整读出日志，并在克隆前重新检查是否出现实时挂载。写入者在轮次中途崩溃的冷日志用 `interruptedTurnClosers` 在内存中补齐——读取从不修改持久化。列表与加载观察之间会断言 header 兼容性。批量标题读取执行一次元数据列表与有界并发读取，把逐会话失败隔离，而取消会拒绝整个批次。
 
 <a id="session-list-metadata"></a>
 ### Session 列表元数据
 
 服务启动时注册记录 Session 空白状态与最近人工提示词时间的 `sessionListMetadata` 投影，释放服务时移除该注册；因此服务依赖 `sessionProjections`。`getListMetadata(session)` 同步读取实时或已准备 Session 的该投影。Session API 与可选的[列表工具](../tool-session-list/README.zh.md)通过 `ctx.sessionQuery` 读取。
 
+<a id="observation-cache"></a>
 ### 观察缓存
 
-`observeSession` 不经过列表预检直接构建定点观察。实时观察以当前日志长度固定 cut，并在首次读取时才物化 `events`，因此只需要 header、cursor 或 projection 的消费者永远不会复制日志；日志只会追加，所以延后的首次读取得到的仍然正好是该前缀。冷路径先对存储会话执行 `stat`，再查询自有的有界缓存，缓存键为持久化实例加 `stat` 修订：修订未变则复用已打开的只读数据，不再重读日志；修订变化或持久化实例被替换则经 `ctx.sessionData.open(id, { mode: 'read' })` 重新打开日志并替换条目。未挂载 `sessionData` 提供方时，冷观察以 `SESSION_QUERY_PERSISTENCE_FAILED` 失败。缓存保留 `preparedSessionCacheSize` 个条目并按最久未用淘汰，被活跃观察租约钉住的条目从不被淘汰；读取中途转为实时的会话会重试实时路径。
+`observeSession` 不经过列表预检直接构建定点观察。实时观察以当前日志长度固定 cut，并在首次读取时才物化 `events`；已准备观察则在首次读取时从其存储数据取得同一快照。因此只需要 header、cursor、projection 或显式范围的消费者不会另外保留完整事件数组；日志只会追加，所以延后的首次读取得到的仍然正好是该前缀。冷路径先对存储会话执行 `stat`，再查询自有的有界缓存，缓存键为持久化实例加 `stat` 修订：修订未变则复用已打开的只读数据，不再重读日志；修订变化或持久化实例被替换则经 `ctx.sessionData.open(id, { mode: 'read' })` 重新打开日志并替换条目。未挂载 `sessionData` 提供方时，冷观察以 `SESSION_QUERY_PERSISTENCE_FAILED` 失败。缓存保留 `preparedSessionCacheSize` 个条目并按最久未用淘汰，被活跃观察租约钉住的条目从不被淘汰；读取中途转为实时的会话会重试实时路径。收到软 `memory-pressure/transition` 通告时会立即驱逐所有未钉住的缓存条目，而对应服务处于软压力期间新的已准备观察不会被缓存；之后的读取会按需重新打开该 Session。
 
 冷 `SessionObservation` 通过 `persistedEventCount` 区分 `events` 中已存储的前缀与内存中补出的中断轮次修复事件。fork 调用方将这些修复事件保留在孩子的后缀中。实时观察不带该字段，因为实时 log 没有读取时补出的修复。
 
 每个观察都以 `data` 暴露一个 `ReadonlySessionData`：冷数据反映观察到的日志，live 数据是 Session 的转发视图，可以越过 `cursor` 继续前进。观察的 events、cursor、revision、已存储事件计数与投影基线保持固定。任何数据都可以用 `observation.data.getState(key)` 按 key 读取其 `sessionData` 服务上登记的状态；已登记的投影通过 `sessionProjections.getProjections(observation.data, keys?)` 或登记句柄读取。
 
 冷观察从不构造 `Session`，也不追加恢复标记。`projectionMode: 'all'` 时，它通过 `sessionProjections.getProjections(data)` 同步读取所有已登记单元；读模式打开已在投影缓存持有匹配记录时从其行恢复了单元状态；投影失败会拒绝该观察。`projectionMode: 'none'` 时，观察不操作投影状态。每份观察租约都应在读取结束后释放。
+
+### 有界历史窗口
+
+`openStoredHistoryWindow(id, signal?)` 仅对冷 Session 转发到持久化后端可选的 `openReadWindow` 能力，然后重新确认该 Session 仍未变为实时，且其已存尾部结束于未打开的轮次之外。实时 Session、缺失或不支持的后端、不支持的表示，或中断尾部会返回 `undefined`；调用方对这些情况，以及缺失、损坏或投影，保留完整的 `observeSession` 路径。返回的 `SessionReadWindow` 固定其 header、继承 cut 与已存事件计数，并且只加载从它请求的范围。当历史页选中需要跨事件 surface 证明的记录时，`validateStoredHistorySurface(window, signal?)` 会在已注册的消息投影下重放该窗口的完整固定前缀，同时只保留当前 surface 与请求头；拒绝时调用方会回退到完整 observation 路径。
 
 ### 读取与追踪
 
@@ -162,6 +169,7 @@ kind: "package-reference"
 - **无调用方授权**——这是上下文范围内的可信基础设施；模型工具或 UI 必须限制调用方可检查的会话。
 - **无提供方协调器或回退**——服务在搜索上是抽象的，组合必须挂载具体后端；没有搜索提供方注册表或回退实现。
 - **精确读取回放整个日志**——`readSession`、`readSurface`、`filterEvents` 与事件追踪会加载并校验完整逻辑日志，因此非常大的历史每次调用都要付出完整检查；`listSessions` 保持轻量。
+- **有界历史窗口是可选且受提供方限制的能力**——当前随产品交付的提供方支持覆盖内联 SQLite Session 与当前格式、未 seeded、Zstandard JSONL 日志（包括活跃写入者的已存储前缀），但 `openStoredHistoryWindow` 仅服务冷 Session，对活跃 Session、其他 JSONL 日志、已归档 SQLite Session 或撕裂尾部不返回窗口。窗口本身只校验请求的记录；`validateStoredHistorySurface` 会按有界块重放完整固定前缀以获得跨事件证明。
 - **字面文本扫描，而非全文搜索**——`text` 过滤器用正则表达式扫描提取出的文档且不提供排名；带排名的搜索需要挂载后端。
 
 <a id="dev-note"></a>

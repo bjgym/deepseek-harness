@@ -43,6 +43,7 @@ import { derivePresentationPolicy, type CollapseTiming, type FoldedReplies } fro
 import { CHAT_FLOW_INJECT, CHAT_NODE_INJECT } from '../src/client/apply.ts'
 import { ChatView } from '../src/client/chat/ChatView.tsx'
 import { ChatFlow } from '../src/client/chat/ChatFlow.tsx'
+import { SummaryView } from '../src/client/chat/SummaryView.tsx'
 import { en, zh, pt } from '../src/client/locale.ts'
 import { AssistantNodeView } from '../src/client/chat/AssistantNodeView.tsx'
 import { CommandNodeView, ManualCompactionNodeView } from '../src/client/chat/CommandNodeView.tsx'
@@ -5168,4 +5169,55 @@ it('does not infer menu targets from links or data attributes inside a plugin fl
   fireEvent.contextMenu(view.getByRole('button', { name: 'Custom target' }))
   expect(custom).toHaveBeenCalledOnce()
   expect(h.props.resolveFilePath).not.toHaveBeenCalled()
+})
+
+describe('Summary View', () => {
+  it('renders newest Turn summaries first and opens Chat at the selected Turn', () => {
+    const h = makeHarness()
+    h.setOutline([
+      { turn: 1, seq: 0, prompt: 'first prompt', response: 'first response' },
+      { turn: 2, seq: 4, prompt: 'second prompt', response: 'second response' },
+    ])
+    const view = render(<SummaryView {...h.props} />)
+    const rows = view.getAllByRole('button')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]?.textContent).toContain('second prompt')
+    expect(rows[1]?.textContent).toContain('first prompt')
+
+    fireEvent.click(rows[0]!)
+    expect(h.openView).toHaveBeenCalledWith('chat', { kind: 'turn', turn: 2 })
+  })
+
+  it('withholds the whole-log outline while inherited history is folded', () => {
+    const h = makeHarness()
+    h.setOutline([{ turn: 1, seq: 0, prompt: 'inherited prompt', response: 'inherited response' }])
+    h.setInheritedHistoryFolded(true)
+    const view = render(<SummaryView {...h.props} />)
+    expect(view.queryByText('inherited prompt')).toBeNull()
+    expect(view.getByText(h.props.t('summary.folded'))).toBeTruthy()
+  })
+})
+
+describe('Chat View Turn focus', () => {
+  it('loads an unloaded Turn addressed by a Summary row and consumes the request', async () => {
+    const later = [userInTurn(8, 'third prompt', 3), assistant(9, 'third response', 3)]
+    const h = makeHarness({ nodes: later }, { hasMore: true })
+    h.setOutline([
+      { turn: 1, seq: 0, prompt: 'first prompt', response: '' },
+      { turn: 3, seq: 8, prompt: 'third prompt', response: 'third response' },
+    ])
+    const complete = vi.fn()
+    const view = render(
+      <h.ChatView
+        {...h.props}
+        viewRequest={{ view: 'chat', focus: { kind: 'turn', turn: 1 } }}
+        completeViewRequest={complete}
+      />,
+    )
+    await view.findByRole('button', { name: '加载并跳转到第 1 轮' })
+    await waitFor(() => {
+      expect(h.loadThrough).toHaveBeenCalledWith(0)
+      expect(complete).toHaveBeenCalledOnce()
+    })
+  })
 })

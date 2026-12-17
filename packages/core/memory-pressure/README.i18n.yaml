@@ -1,0 +1,43 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/core/memory-pressure/README.md
+/:
+  en: 8665269f95b47228
+  zh: 6dae43fa62494d7c
+/deepseek-ai-dsh-memory-pressure:
+  en: c583c3bd562d700d
+  zh: c720fb34c7e1720d
+/deepseek-ai-dsh-memory-pressure/summary:
+  en: 41c6fce5a377e77c
+  zh: 16d37b44f329fd4a
+/deepseek-ai-dsh-memory-pressure/table-of-contents:
+  en: d152484eb41ac6b4
+  zh: 09388d293f9be9cb
+/deepseek-ai-dsh-memory-pressure/use-this-package:
+  en: e5e6eb07c26aa05c
+  zh: 7f164efc7be2744d
+/deepseek-ai-dsh-memory-pressure/use-this-package/configuration:
+  en: 683b2da2aadcd430
+  zh: 76aeef15af653144
+/deepseek-ai-dsh-memory-pressure/use-this-package/reading-pressure:
+  en: 567cb1bb441b1d1c
+  zh: c5a99dc9b54b3534
+/deepseek-ai-dsh-memory-pressure/understand-the-implementation:
+  en: 5f5af8cc003807e3
+  zh: 3053a8bf69cb0a14
+/deepseek-ai-dsh-memory-pressure/further-exploration:
+  en: 9859a0f3e8c9b7c0
+  zh: bdc4ccd7aeb228d4
+/deepseek-ai-dsh-memory-pressure/model-experience:
+  en: 038812041c2c7b1b
+  zh: cdcf498d5813ae93
+/deepseek-ai-dsh-memory-pressure/model-experience/kv-cache-effect:
+  en: b1e96ca50429ead3
+  zh: 441372aa6457bec6
+/deepseek-ai-dsh-memory-pressure/known-limitations-and-deferred-work:
+  en: ede2f010ffe64dea
+  zh: 8ad12ca7790e838c
+/deepseek-ai-dsh-memory-pressure/known-limitations-and-deferred-work/dev-note:
+  en: e67f633dc6fe7773
+  zh: 9c6918ce849f6c93

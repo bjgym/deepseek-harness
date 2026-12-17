@@ -607,6 +607,11 @@
     },
     {
       "doc": "docs/subsystems/persistence.md",
+      "symbol": "SessionReadWindow",
+      "source": "packages/session/session-persistence/src/handle.ts"
+    },
+    {
+      "doc": "docs/subsystems/persistence.md",
       "symbol": "SessionHeader",
       "source": "packages/core/session/src/types.ts"
     },

@@ -40,8 +40,8 @@ declare module '@deepseek-ai/dsh-session/types' {
 const editProjection: SessionMessageProjection<'testkit/message-edit'> = {
   type: 'testkit/message-edit',
   project(event, context) {
-    const source = context.events[event.data.seq - context.baseSeq]
-    if (source === undefined) throw new Error(`projection source seq ${event.data.seq} is not committed`)
+    const source = context.eventAt(event.data.seq)
+    if (source === undefined) throw new Error(`projection source seq ${event.data.seq} is not a current surface node`)
     const original = deriveEventMessage(source, context.messages)
     if (original === null) throw new Error(`projection source seq ${event.data.seq} produces no message`)
     return new Map([[source.seq, deepFreeze({ ...original, content: [{ type: 'text' as const, text: event.data.text }] })]])

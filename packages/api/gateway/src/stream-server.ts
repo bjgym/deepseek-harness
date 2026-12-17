@@ -11,6 +11,7 @@ import {
   type RemoteStreamFailure,
   type RemoteStreamServerMessage,
 } from './stream-protocol.ts'
+import type { StreamPressureGate } from './pressure.ts'
 
 /**
  * Open one validated Remote stream for a decoded wire request on behalf of one
@@ -41,16 +42,21 @@ export type RemoteStreamFailureMapper = (error: unknown) => RemoteStreamFailure
 
 const MAX_MISSED_HEARTBEATS = 2
 
+/** Read abort state without narrowing a mutable property across an await. */
+function isAborted(signal: AbortSignal): boolean {
+  return signal.aborted
+}
+
 /** Carrier options for {@link RemoteStreamMuxServer}. */
 export interface RemoteStreamMuxServerOptions {
   /** Interval between WebSocket Ping control frames. */
   readonly heartbeatIntervalMs: number
   /** Buffered uplink frame bytes one logical stream may hold before it fails. */
   readonly streamInboxBytes: number
-  /** Largest encoded downlink item frame one logical stream may send before it fails. */
-  readonly streamFrameBytes: number
   /** Queued, unwritten downlink bytes one connection may hold before its streams pause reading their sources. */
   readonly streamOutboxBytes: number
+  /** Optional source-production gate driven by Host memory pressure. */
+  readonly pressure?: StreamPressureGate
   /** Whether accepted connections negotiate the `permessage-deflate` extension. */
   readonly compression: boolean
 }
@@ -60,8 +66,8 @@ export class RemoteStreamMuxServer {
   private readonly server: WebSocketServer
   private readonly heartbeatIntervalMs: number
   private readonly streamInboxBytes: number
-  private readonly streamFrameBytes: number
   private readonly streamOutboxBytes: number
+  private readonly pressure: StreamPressureGate | undefined
   private readonly compression: boolean
   private readonly connections = new Set<Promise<void>>()
   private readonly missedHeartbeats = new WeakMap<WebSocket, number>()
@@ -70,7 +76,8 @@ export class RemoteStreamMuxServer {
   /**
    * @param open - Gateway stream dispatcher.
    * @param failure - Gateway error-to-wire mapper.
-   * @param options - heartbeat interval, uplink inbox bound, downlink backlog bound, and compression setting for accepted connections.
+   * @param options - heartbeat interval, uplink inbox bound, downlink backlog bound,
+   *   optional memory-pressure gate, and compression setting for accepted connections.
    */
   constructor(
     private readonly open: RemoteStreamOpener,
@@ -79,8 +86,8 @@ export class RemoteStreamMuxServer {
   ) {
     this.heartbeatIntervalMs = options.heartbeatIntervalMs
     this.streamInboxBytes = options.streamInboxBytes
-    this.streamFrameBytes = options.streamFrameBytes
     this.streamOutboxBytes = options.streamOutboxBytes
+    this.pressure = options.pressure
     this.compression = options.compression
     this.server = new WebSocketServer({
       noServer: true,
@@ -109,8 +116,8 @@ export class RemoteStreamMuxServer {
       const bound: BoundStreamOpener = (endpoint, payload, uplink, control, window) =>
         this.open(endpoint, payload, uplink, peer, control, window)
       const connection = new RemoteStreamMuxConnection(
-        websocket, bound, this.failure, this.streamInboxBytes, this.streamFrameBytes, this.streamOutboxBytes,
-        this.compression, alive,
+        websocket, bound, this.failure, this.streamInboxBytes, this.streamOutboxBytes,
+        this.pressure, this.compression, alive,
       )
       const done = connection.run().catch((error: unknown) => {
         console.error('[api-gateway] Remote stream connection failed:', error)
@@ -170,7 +177,8 @@ interface ActiveStream {
 /**
  * One WebSocket's logical streams. Every downlink frame enters one connection-wide write queue at the moment its
  * stream's source produces it, so frames leave in production order across streams; a stream does not wait for its
- * own previous frame to be written. Only the connection backlog pauses sources.
+ * own previous frame to be written. The connection backlog and optional Host
+ * memory pressure pause sources.
  */
 class RemoteStreamMuxConnection {
   private readonly streams = new Map<string, ActiveStream>()
@@ -184,8 +192,8 @@ class RemoteStreamMuxConnection {
     private readonly open: BoundStreamOpener,
     private readonly failure: RemoteStreamFailureMapper,
     private readonly streamInboxBytes: number,
-    private readonly streamFrameBytes: number,
     private readonly streamOutboxBytes: number,
+    private readonly pressure: StreamPressureGate | undefined,
     private readonly compression: boolean,
     private readonly alive: () => void,
   ) {}
@@ -305,7 +313,7 @@ class RemoteStreamMuxConnection {
       let iterationFailure: { readonly error: unknown } | undefined
       try {
         for (;;) {
-          await this.backlogDrained(active.abort.signal)
+          await this.waitForCapacity(active.abort.signal)
           throwWriteFailure()
           if (isAborted()) break
           const next = await iterator.next()
@@ -314,10 +322,10 @@ class RemoteStreamMuxConnection {
             break
           }
           throwWriteFailure()
-          await this.backlogDrained(active.abort.signal)
+          await this.waitForCapacity(active.abort.signal)
           throwWriteFailure()
           if (isAborted()) break
-          written = this.send({ type: 'item', streamId, value: next.value }, endpoint)
+          written = this.send({ type: 'item', streamId, value: next.value })
           written.catch((error: unknown) => { writeFailure ??= { error } })
         }
         if (!active.abort.signal.aborted) await written
@@ -346,24 +354,24 @@ class RemoteStreamMuxConnection {
       // end); the Client is still waiting for that terminal frame. Any other
       // abort is a cancellation.
       const reason: unknown = active.abort.signal.reason
-      if (remoteErrorOf(reason) !== undefined) await this.sendFailure(streamId, endpoint, reason)
+      if (remoteErrorOf(reason) !== undefined) await this.sendFailure(streamId, reason)
       return
     }
     if (outcome.failed) {
-      await this.sendFailure(streamId, endpoint, outcome.error)
+      await this.sendFailure(streamId, outcome.error)
       return
     }
     try {
-      await this.send({ type: 'end', streamId }, endpoint)
+      await this.send({ type: 'end', streamId })
     } catch (error) {
-      await this.sendFailure(streamId, endpoint, error)
+      await this.sendFailure(streamId, error)
     }
   }
 
-  private async sendFailure(streamId: string, endpoint: string, error: unknown): Promise<void> {
+  private async sendFailure(streamId: string, error: unknown): Promise<void> {
     if (this.socket.readyState !== WebSocket.OPEN) return
     try {
-      await this.send({ type: 'error', streamId, error: this.failure(error) }, endpoint)
+      await this.send({ type: 'error', streamId, error: this.failure(error) })
     } catch {
       // A terminal frame that cannot be encoded or written leaves the
       // logical stream ambiguous, so fail the physical generation.
@@ -387,10 +395,28 @@ class RemoteStreamMuxConnection {
   }
 
   /**
+   * Wait until both the connection backlog is within its bound and no Host
+   * memory-pressure gate is holding sources. The loop rechecks pressure after
+   * a backlog wait so pressure raised while queued data drains still pauses
+   * the next source read.
+   * @param signal - the waiting stream's cancellation.
+   * @returns a promise that settles when capacity is available or the stream is cancelled.
+   */
+  private async waitForCapacity(signal: AbortSignal): Promise<void> {
+    for (;;) {
+      await this.pressure?.wait(signal)
+      if (isAborted(signal)) return
+      if (this.queuedBytes <= this.streamOutboxBytes || this.socket.readyState !== WebSocket.OPEN) return
+      await this.backlogDrained(signal)
+      if (isAborted(signal)) return
+    }
+  }
+
+  /**
    * Queue one frame behind every frame queued before it on this connection.
    * @throws Error synchronously when the frame is not JSON serializable; nothing is queued.
    */
-  private send(message: RemoteStreamServerMessage, endpoint: string): Promise<void> {
+  private send(message: RemoteStreamServerMessage): Promise<void> {
     let text: string
     try {
       text = JSON.stringify(message)
@@ -398,13 +424,6 @@ class RemoteStreamMuxConnection {
       throw new Error('api gateway: Remote stream item is not JSON serializable', { cause })
     }
     const bytes = Buffer.byteLength(text, 'utf8')
-    if (bytes > this.streamFrameBytes) {
-      throw new RemoteError(
-        'gateway/downlink-overflow',
-        `api gateway: Remote stream item exceeds ${String(this.streamFrameBytes)} encoded bytes`,
-        { endpoint },
-      )
-    }
     this.queuedBytes += bytes
     const settled = (): void => {
       this.queuedBytes -= bytes

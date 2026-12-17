@@ -67,10 +67,10 @@ export class EventListener implements Disposable {
     this.nextExpectedSeq = cursor + 1
   }
 
-  private *transform(item: EventItem): Iterable<SessionEventEntry> {
+  private async *transform(item: EventItem): AsyncIterable<SessionEventEntry> {
     if (this.disposes.length === 0) return
     this.nextExpectedSeq ??= this.firstReceivedSeq
-    const result = eventItem(item, this.nextExpectedSeq)
+    const result = await eventItem(item, this.nextExpectedSeq)
     this.nextExpectedSeq = result.next
     for (const event of result.events) {
       if (this.disposes.length === 0) return
@@ -101,12 +101,13 @@ export class EventListener implements Disposable {
  * Select the uncovered events represented by one notification.
  * @param item - one buffered notification.
  * @param next - next required seq, or undefined before the first event.
- * @returns uncovered events and the next required seq without acquiring an observation.
+ * @returns a promise for the uncovered events and the next required seq without
+ *   acquiring an observation; created prefixes use the Session's storage-backed range read.
  */
-export function eventItem(item: EventItem, next?: number): {
+export async function eventItem(item: EventItem, next?: number): Promise<{
   events: readonly SessionEvent[]
   next: number | undefined
-} {
+}> {
   if (item.type === 'event') {
     if (next !== undefined && item.event.seq < next) return { events: [], next }
     if (next !== undefined && item.event.seq !== next) {
@@ -116,8 +117,7 @@ export function eventItem(item: EventItem, next?: number): {
   }
   const start = next ?? item.session.firstLiveSeq
   if (start >= item.end) return { events: [], next }
-  // oxlint-disable-next-line typescript/no-deprecated -- Existing Session-created history adaptation.
-  const events = item.session.snapshotEvents(SessionLogOffset(start), SessionLogOffset(item.end))
+  const events = await item.session.readEvents(SessionLogOffset(start), SessionLogOffset(item.end))
   for (const event of events) {
     if (next !== undefined && event.seq !== next) {
       throw new RemoteError('gateway/internal', `session event stream skipped seq ${String(next)}`, {})
@@ -172,11 +172,16 @@ export class ProjectionListener implements Disposable {
   }
 }
 
+/** Whether one transform output is asynchronous. */
+function isAsyncIterable<T>(value: Iterable<T> | AsyncIterable<T>): value is AsyncIterable<T> {
+  return Symbol.asyncIterator in value
+}
+
 /** Owns buffering, callback failure and registration cleanup for one consumer. */
 export class ListenerBuffer<T> implements Disposable {
   private readonly values = new Deque<unknown>()
   private readonly transformIds = new Deque<number>()
-  private readonly transforms: ((value: unknown) => Iterable<T>)[] = []
+  private readonly transforms: ((value: unknown) => Iterable<T> | AsyncIterable<T>)[] = []
   private readonly cleanup: (() => void)[] = []
   private wake: (() => void) | undefined
   private closed = false
@@ -226,7 +231,9 @@ export class ListenerBuffer<T> implements Disposable {
    * @returns a write-only input sharing this buffer's storage and lifetime.
    * @throws when this buffer is already closed.
    */
-  createInput<Input>(transform: (item: Input) => Iterable<T>): { append(item: Input): void; prepend(item: Input): void } {
+  createInput<Input>(
+    transform: (item: Input) => Iterable<T> | AsyncIterable<T>,
+  ): { append(item: Input): void; prepend(item: Input): void } {
     if (this.closed) throw new Error('Cannot register a transform on a closed listener buffer')
     const transformId = this.transforms.length
     // Only this typed input can enqueue values with its private transform id.
@@ -264,10 +271,19 @@ export class ListenerBuffer<T> implements Disposable {
         }
         const transformId = this.transformIds.popFront() as number
         const value = this.values.popFront()
-        for (const item of (this.transforms[transformId] as (value: unknown) => Iterable<T>)(value)) {
-          this.throwIfFailed()
-          if (this.isClosed()) return
-          yield item
+        const output = (this.transforms[transformId] as (input: unknown) => Iterable<T> | AsyncIterable<T>)(value)
+        if (isAsyncIterable(output)) {
+          for await (const item of output) {
+            this.throwIfFailed()
+            if (this.isClosed()) return
+            yield item
+          }
+        } else {
+          for (const item of output) {
+            this.throwIfFailed()
+            if (this.isClosed()) return
+            yield item
+          }
         }
       }
     } finally {

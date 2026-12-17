@@ -29,7 +29,7 @@ import {
   type SessionHandleReadResult,
   type SessionLocation, type SessionPersistenceCreateOptions,
   type SessionPersistenceListOptions, type SessionPersistenceOpenOptions,
-  type SessionPersistenceSnapshot, type SessionPersistenceStatOptions,
+  type SessionPersistenceSnapshot, type SessionPersistenceStatOptions, type SessionReadWindow,
   type SessionPersistenceRevision as PersistenceRevision,
 } from '@deepseek-ai/dsh-session-persistence'
 import { JsonlBackendTracker, JsonlSessionHandle, type StorageHandleState } from './storage.ts'
@@ -45,6 +45,7 @@ import {
 import {
   compressZstdFrame, createZstdFrameDecoder, decompressZstdFrame, decompressZstdPrefix, scanZstdFrames,
 } from './zstd.ts'
+import { openZstdReadWindow } from './read-window.ts'
 import { ensureDurableDirectoryWin32, publishNewFileWin32 } from './win32.ts'
 import { verifyCurrentGenerationInWorker } from './migration-verifier.ts'
 import { prepareCatalogFacts } from './catalog-migration.ts'
@@ -623,6 +624,77 @@ export class JsonlSessionPersistence extends SessionPersistence {
       }
     } catch (error: unknown) {
       options?.signal?.throwIfAborted()
+      if (isENOENT(error)) return undefined
+      throw error
+    }
+  }
+
+  /**
+   * Open a bounded read window for one current, unseeded, Zstandard-encoded Session.
+   * The window pins its header, inherited cut, event count, and frame ranges; it
+   * validates only requested event frames and therefore never reports complete-log
+   * surface relationships. An active local writer serves its durable stored prefix;
+   * accepted events not yet durable are excluded. Historical generations, raw JSONL,
+   * seeded logs, and torn or recovered tails return `undefined` so callers use the complete path.
+   * @param id - stored Session identity.
+   * @param options - optional cancellation.
+   * @returns the bounded window, or `undefined` when this representation cannot serve one.
+   */
+  override async openReadWindow(
+    id: SessionId,
+    options?: SessionPersistenceOpenOptions,
+  ): Promise<SessionReadWindow | undefined> {
+    const signal = options?.signal
+    signal?.throwIfAborted()
+    await this.ensureRootEncoding()
+    signal?.throwIfAborted()
+    if (this.compression !== 'zstd') return undefined
+    const writer = this.tracker.activeWriter(id)
+    if (writer === null) return undefined
+    if (writer !== undefined) {
+      const snapshot = await writer.durableReadSnapshot(signal)
+      if (snapshot === undefined) return undefined
+      const window = await openZstdReadWindow(writer.header, snapshot.path, signal, {
+        pinnedSize: snapshot.size,
+        expectedEventCount: snapshot.eventCount,
+      })
+      signal?.throwIfAborted()
+      return window
+    }
+    const selected = await this.findLog(id, signal)
+    if (selected === undefined || selected.sourceVersion !== SESSION_FORMAT_VERSION) return undefined
+    signal?.throwIfAborted()
+    try {
+      const generation = await this.readGenerationHeader(selected, id, signal)
+      if (generation === undefined
+        || generation.formatStatus !== 'current'
+        || generation.header.isSeeded) return undefined
+      const window = await openZstdReadWindow(generation.header, selected.sourcePath, signal)
+      signal?.throwIfAborted()
+      return window
+    } catch (error: unknown) {
+      if (signal?.aborted === true) signal.throwIfAborted()
+      throw this.generationFailure(id, selected, error)
+    }
+  }
+
+  /**
+   * Resolve the current artifact and its byte size for an active-writer snapshot.
+   * @param header - the active writer's stored header.
+   * @param signal - optional cancellation.
+   * @returns the selected current-format artifact, or `undefined` when absent.
+   */
+  async durableArtifact(
+    header: SessionHeader,
+    signal?: AbortSignal,
+  ): Promise<{ readonly path: string; readonly size: number } | undefined> {
+    const selected = await this.findLog(header.id, signal)
+    if (selected === undefined || selected.sourceVersion !== SESSION_FORMAT_VERSION) return undefined
+    try {
+      const info = await stat(selected.sourcePath)
+      signal?.throwIfAborted()
+      return { path: selected.sourcePath, size: info.size }
+    } catch (error: unknown) {
       if (isENOENT(error)) return undefined
       throw error
     }

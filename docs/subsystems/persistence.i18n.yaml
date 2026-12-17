@@ -3,11 +3,14 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write docs/subsystems/persistence.md
 /session-persistence:
-  en: c75234e47bfebe99
-  zh: 83c90d7078a6852e
+  en: 83641a83963e7537
+  zh: e675db953e441bab
 /session-persistence/sessionhandle-one-open-channel-onto-a-stored-session:
-  en: 283765de86ff454d
-  zh: ef8fcf55a3071243
+  en: 7ae35d77dc754045
+  zh: 5d2cce58dbaa3a77
+/session-persistence/bounded-history-windows:
+  en: 0785f9330e0106ed
+  zh: 65a6b4911cfd68a3
 /session-persistence/the-flush-checkpoint:
   en: a751d1952a47d938
   zh: f0ae8447fdc26dfb

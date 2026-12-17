@@ -365,17 +365,21 @@ type SurfaceIntent<T extends SurfaceEventType = SurfaceEventType> = {
 
 修改内容的插件用 `@messageProjection` 标记事件声明，并通过 `ctx.sessions.registerMessageProjection()` 注册纯处理器。Session 在提交前通过处理器校验完整决策，应用其不可变消息更新，并推进 `contentGeneration`。缺少处理器时拒绝操作，包括恢复和独立折叠，卸载已经使用的处理器后也会拒绝读取缓存。独立读取器将处理器显式传给 `foldSurface(events, projections)`，并通过 `deriveEventMessage()` 应用 `projectedMessages`。当前格式目录为离线读取器装配第一方处理器。[图片省略插件](compaction.zh.md#image-offload)拥有图片专用的事件及解释逻辑。
 
+投影上下文只暴露当前 surface 节点、这些节点的投影消息，以及通过 `eventAt(seq)` 读取的节点已提交事件体。历史事件体不可用；需要历史事实的投影应将它们持久化到 Session projection state。
+
 ```ts type-equiv
-/** Readonly history immediately before a message-projection event. */
+/** Current message-producing surface immediately before a message-projection event. */
 interface SessionMessageProjectionContext {
   /** Current message-producing event sequences in model-visible order. */
   nodes: readonly SessionSeq[]
-  /** Contiguous event window; entries at or beyond the candidate seq are not committed inputs. */
-  events: readonly SessionEvent[]
-  /** Absolute sequence of the window's first event. */
-  baseSeq: SessionLogOffset
-  /** Previously projected messages keyed by their original event sequences. */
+  /** Projected messages of current surface nodes, keyed by their original event sequences. */
   messages: ReadonlyMap<SessionSeq, Message>
+  /**
+   * Read the committed event body of one current message-producing surface node.
+   * @param seq - sequence of a node in {@link nodes}.
+   * @returns the event, or `undefined` when `seq` is not a current surface node.
+   */
+  eventAt(seq: SessionSeq): SessionEvent | undefined
 }
 ```
 
@@ -388,7 +392,7 @@ interface SessionMessageProjection<T extends SessionEventType = SessionEventType
    * Validate the complete durable decision before returning any updates. Preserve
    * message identities and publish immutable copies without mutating the input.
    * @param event - candidate event, not yet applied to the supplied history.
-   * @param context - history preceding this decision.
+   * @param context - current surface preceding this decision.
    * @returns changed current messages keyed by their original sequences.
    * @throws when the durable decision cannot be applied to this history.
    */
@@ -549,6 +553,18 @@ interface Session {
   readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>
 
   /**
+   * Release event bodies that a committed, durable surface replacement has retired.
+   * The caller has awaited the replacement's durability barrier and supplies the
+   * exact original sequences no longer on the current surface. Implementations
+   * refuse a current or out-of-range position and report false when this
+   * Session's data cannot serve released bodies.
+   * @param seqs - exact retired surface event sequences.
+   * @returns whether storage released every requested body.
+   * @throws when the data's storage-backed release read fails.
+   */
+  releaseRetiredEvents?(seqs: readonly SessionSeq[]): Promise<boolean>
+
+  /**
    * Return this Session's events after its fork-inherited prefix.
    * @deprecated Existing logic may remain unmigrated for now, but new calls are prohibited.
    * See the [Agent Note](../../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md).
@@ -707,6 +723,8 @@ declare class Session implements SessionInterface {
      * @param options.projections - pure interpreters for plugin-owned message changes.
      * @returns a detached session.
      * @throws when an event fails surface replay or requires a missing message interpreter.
+     * @throws `HarnessError` with code `SESSION_EVENT_UNAVAILABLE` when surface
+     *   replay needs an event body the supplied log no longer retains.
      */
   static fromData(
       data: SessionData,
@@ -718,6 +736,8 @@ declare class Session implements SessionInterface {
      * See the [Agent Note](../../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md).
      * @param seq - event sequence number.
      * @returns the accepted event, or undefined when the log does not contain it.
+     * @throws `HarnessError` with code `SESSION_EVENT_UNAVAILABLE` when the event's
+     *   body is within the log but no longer resident in memory.
      */
   eventAt(seq: SessionSeq): SessionEvent | undefined;
   /**
@@ -729,6 +749,8 @@ declare class Session implements SessionInterface {
      * @param fromSeq - non-negative inclusive sequence number; defaults to the log start.
      * @param toSeqExclusive - non-negative exclusive sequence number; defaults to the current end.
      * @returns a frozen array of the selected deeply frozen events.
+     * @throws `HarnessError` with code `SESSION_EVENT_UNAVAILABLE` when a selected
+     *   event body is no longer resident in memory.
      */
   snapshotEvents(
       fromSeq: SessionLogOffset = SessionLogOffset(0),
@@ -740,11 +762,24 @@ declare class Session implements SessionInterface {
      * @param fromSeq - non-negative inclusive sequence number; defaults to the log start.
      * @param toSeqExclusive - non-negative exclusive sequence number; defaults to the current end.
      * @returns a frozen array of the selected deeply frozen events.
+     * @throws `HarnessError` with code `SESSION_EVENT_UNAVAILABLE` when the range
+     *   contains released bodies and storage cannot serve them.
      */
   readEvents(
       fromSeq: SessionLogOffset = SessionLogOffset(0),
       toSeqExclusive: SessionLogOffset = this.seq,
     ): Promise<readonly SessionEvent[]>;
+  /**
+     * Release event bodies that a committed, durable surface replacement retired.
+     * The caller has awaited the replacement's durability barrier and supplies
+     * exact original sequences no longer on the current surface. A Session with
+     * its own replay copy, or data without a storage-backed release capability,
+     * keeps every body and reports false.
+     * @param seqs - exact retired surface event sequences.
+     * @returns whether storage released every requested body.
+     * @throws when the data's storage-backed release read fails.
+     */
+  async releaseRetiredEvents(seqs: readonly SessionSeq[]): Promise<boolean>;
   /**
      * Return the read-only view of this Session's data: the same object on every
      * call, sharing the log and seeing later appends.
@@ -756,6 +791,8 @@ declare class Session implements SessionInterface {
      * @deprecated Existing logic may remain unmigrated for now, but new calls are prohibited.
      * See the [Agent Note](../../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md).
      * @returns a fresh array containing child-owned events in log order.
+     * @throws `HarnessError` with code `SESSION_EVENT_UNAVAILABLE` when a
+     *   child-owned event body is no longer resident in memory.
      */
   ownEvents(): readonly SessionEvent[];
   isOwnSeq(seq: SessionSeq): boolean;
@@ -799,7 +836,7 @@ declare class Session implements SessionInterface {
 
 ## 派生历史：`deriveMessages()` 与 `deriveEventMessage()`
 
-`Session.deriveMessages()` 将事件日志投影为模型看到的 `Message[]`。它是缓存的（每个 surface 节点在首次出现时投影一次；surface 重写触发重建）且冻结的（每次调用返回一个新数组，引用共享的深冻结消息，因此通过投影修改已记录的历史在类型上不可表达）。`deriveEventMessage(event)` 是折叠所应用的逐节点纯函数，公开暴露以便外部重建器能以完全相同的规则投影日志前缀，不会与缓存产生分歧。投影规则：
+`Session.deriveMessages()` 将事件日志投影为模型看到的 `Message[]`。它是缓存的（每个 surface 节点在首次出现时投影一次；surface 重写触发重建）且冻结的（每次调用返回一个新数组，引用共享的深冻结消息，因此通过投影修改已记录的历史在类型上不可表达）。表层替换会立即丢弃已缓存的消息，使退役的事件对象可以被回收。`deriveEventMessage(event)` 是折叠所应用的逐节点纯函数，公开暴露以便外部重建器能以完全相同的规则投影日志前缀，不会与缓存产生分歧。投影规则：
 
 - `user/message` → 一条携带确切 `content` 的 user 消息；可选 envelope 仅作为日志中的展示元数据保留。
 - `assistant/message` → 一条 assistant 消息，包含生成它的提供方和模型，以及可选的适配器私有回放状态。其嵌入式紧凑 stream 是回放、usage 与 UI 证据，而不是第二条 message。**内容为空的** `assistant/message` 也会跳过：因 max-tokens 而截断且无内容的步骤仍会记录一条 `assistant/message` 来保存 stream、usage、提供方和模型，但无内容的 assistant 轮次不得进入提供方 transcript（文本记录）。
@@ -810,7 +847,7 @@ declare class Session implements SessionInterface {
 
 ## 通过 Session 数据 fork
 
-`data.fork(childId, { at, meta? })` 通过数据所在上下文的 `sessionData` 服务创建可写子数据。`at` 是必填的包含端点源事件序号：子数据继承 `[0..at]`，获得带标记的继承事件，并以 fork 工具结果及 step/turn 结束事件关闭开放尾部。子 header 默认继承源 `cwd`，由 `meta.cwd` 覆盖；其他 header 字段只来自 `meta`。对只读数据，当 `persistedEventCount` 更小时，复制的父前缀以它为界。`buildForkCreation` 计算 provider 使用的子头部、seed、继承切点与 `parentSource` 边界。
+`data.fork(childId, { at, meta? })` 通过数据所在上下文的 `sessionData` 服务创建可写子数据。`at` 是必填的包含端点源事件序号：子数据继承 `[0..at]`，获得带标记的继承事件，并以 fork 工具结果及 step/turn 结束事件关闭开放尾部。子 header 默认继承源 `cwd`，由 `meta.cwd` 覆盖；其他 header 字段只来自 `meta`。对只读数据，当 `persistedEventCount` 更小时，复制的父前缀以它为界。`buildForkCreation` 计算 provider 使用的子头部、seed、继承切点与 `parentSource` 边界；存储支撑的源通过 `readEvents` 提供所需前缀，因此被存储覆盖的已释放事件体仍会进入子数据。
 
 把子数据交给 `ctx.agents.createFromData`，或按低层生命周期依次调用 `ctx.sessions.prepare`、`await childData.flush()`、`enter` 与 `announce`。日志之外的边界会抛出错误码 `INVALID_BOUNDARY` 的 `SessionForkError`；未实现 fork 的数组数据以 `SESSION_DATA_SERVICE_UNAVAILABLE` 拒绝。
 
@@ -820,11 +857,11 @@ declare class Session implements SessionInterface {
 
 ## Session 数据
 
-`Session` 构建在 Session 数据之上：头部、继承切点、事件日志，以及可写数据所持有的写句柄。[`dsh-session-data`](../../packages/core/session-data/README.zh.md) 是定义这一数据层的库。`ReadonlySessionData` 读取事件与状态，并在一个包含端点的事件处 fork 子数据；对读取打开的数据还携带 `persistedEventCount`。`SessionData` 增加写入、`flush`、`close` 与 `readonlyView`，并持有写句柄直到 `close()`。可写实例返回一个缓存的转发视图；只读实例从 `readonlyView()` 返回自身。数据关闭后视图仍可读取。业务代码依赖这些接口。`ReadonlyArraySessionData` 是该包中的数组实现，承载全部行为，包括 `append`、`flush` 与 `close`；`writable` 标志区分两类实例。只读实例以 `SESSION_DATA_READONLY` 拒绝 `append`，`ArraySessionData` 就是置位该标志的同一个类。数组数据不持有服务上下文：它用自己的事件服务每次读取，并拒绝 `fork`。需要服务的数据 provider 继承 `ReadonlyArraySessionData`，并用 `buildForkCreation(source, childId, options)` 计算 fork 子会话的头部与创建选项。
+`Session` 构建在 Session 数据之上：头部、继承切点、事件日志，以及可写数据所持有的写句柄。[`dsh-session-data`](../../packages/core/session-data/README.zh.md) 是定义这一数据层的库。`ReadonlySessionData` 读取事件与状态，并在一个包含端点的事件处 fork 子数据；对读取打开的数据还携带 `persistedEventCount`，并在事件体被释放后把 `allEventsResident` 报告为 false。`SessionData` 增加写入、`flush`、`close`、`readonlyView`，以及可选的 `eventLog()` hook，使 Session surface 共享实时后备数组而不必复制，并持有写句柄直到 `close()`。存储支撑的 provider 还可实现 `releaseEvents()`，释放其已存前缀覆盖的事件体；被释放的位置保留在共享数组中，同步读取抛出 `SESSION_EVENT_UNAVAILABLE`，`readEvents()` 则从存储读取它们。`Session.releaseRetiredEvents(seqs)` 提供活跃会话的退役入口：它拒绝仍在当前表层或越界的位置，要求使用共享的实时日志，并在调用方等待持久化后委托给该存储支撑能力。可写实例返回一个缓存的转发视图；只读实例从 `readonlyView()` 返回自身。数据关闭后视图仍可读取。业务代码依赖这些接口。`ReadonlyArraySessionData` 是该包中的数组实现，承载全部行为，包括 `append`、`flush` 与 `close`；`writable` 标志区分两类实例。只读实例以 `SESSION_DATA_READONLY` 拒绝 `append`，`ArraySessionData` 就是置位该标志的同一个类。数组数据不持有服务上下文：它用自己的事件服务每次读取，并拒绝 `fork`。需要服务的数据 provider 继承 `ReadonlyArraySessionData`，并用 `buildForkCreation(source, childId, options)` 计算 fork 子会话的头部与创建选项。
 
-`ctx.sessionData` 服务从身份与元数据（`create(id, meta?, options?)`，内部构建头部）或完整头部（`create(header, options?)`）创建新数据，并打开已存数据用于写入或读取。其抽象定义 `SessionDataService` 位于 `dsh-session-data`；持久化 provider 是 [`@deepseek-ai/dsh-session-data-persisted`](../../packages/session/session-data-persisted/README.zh.md)。模块增强为定义接口贡献 `Session.readonlyView` 与 `SessionStore.prepare(data, options)`，因此调用这些成员的程序要加载该包。`SessionConstructionOptions` 携带共享的 `create`/`restore` mode；`prepare` 与 `Session.fromData(data, options)` 把数据所有权留给调用方，发布需要 `enter` 与 `announce`（进入前 `await data.flush()`）。缺失 Session 或无后端时，provider 传出 `dsh-session-persistence` 的 `SessionPersistenceNotFoundError`；后端错误原样传出。其他数据失败使用 `dsh-session-data` 导出的 `HarnessError` 错误码：读取打开校验失败时为 `SESSION_DATA_CORRUPT`，只读实例收到 `append` 时为 `SESSION_DATA_READONLY`，数组数据拒绝 `fork` 时为 `SESSION_DATA_SERVICE_UNAVAILABLE`。
+`ctx.sessionData` 服务从身份与元数据（`create(id, meta?, options?)`，内部构建头部）或完整头部（`create(header, options?)`）创建新数据，并打开已存数据用于写入或读取。其抽象定义 `SessionDataService` 位于 `dsh-session-data`；持久化 provider 是 [`@deepseek-ai/dsh-session-data-persisted`](../../packages/session/session-data-persisted/README.zh.md)。模块增强为定义接口贡献 `Session.readonlyView` 与 `SessionStore.prepare(data, options)`，因此调用这些成员的程序要加载该包。`SessionConstructionOptions` 携带共享的 `create`/`restore` mode；`prepare` 与 `Session.fromData(data, options)` 把数据所有权留给调用方，发布需要 `enter` 与 `announce`（进入前 `await data.flush()`）。缺失 Session 或无后端时，provider 传出 `dsh-session-persistence` 的 `SessionPersistenceNotFoundError`；后端错误原样传出。其他数据失败使用 `dsh-session-data` 导出的 `HarnessError` 错误码：读取打开校验失败时为 `SESSION_DATA_CORRUPT`，只读实例收到 `append` 时为 `SESSION_DATA_READONLY`，数组数据拒绝 `fork` 时为 `SESSION_DATA_SERVICE_UNAVAILABLE`，同步事件读取选中已释放事件体时为 `SESSION_EVENT_UNAVAILABLE`，状态 cell 需要已释放事件体时为 `SESSION_STATE_HISTORY_UNAVAILABLE`。
 
-`dsh-session` 的 `checkSessionLog` 校验头部、事件信封、序号与继承切点，返回数组数据构造函数接管所有权的 `CheckSessionLogResult`。surface 重放在构造 Session 时单独运行；`dsh-session-store` 的 `validateSessionLog` 不构造 Session 就组合这两项检查。
+`dsh-session` 的 `checkSessionLog` 校验头部、事件信封、序号与继承切点，返回数组数据构造函数接管所有权的 `CheckSessionLogResult`。surface 重放在构造 Session 时单独运行；`dsh-session-store` 的 `validateSessionLog` 不构造 Session 就组合这两项检查。`ctx.sessions.createStoredSurfaceValidator()` 为按递增块提供的完整存储日志提供 surface 部分，使用存储已注册的消息投影，并只保留当前 surface 事件体与请求头；调用方先校验每个块的记录，再用它获得跨事件 surface 证明，无需完整 observation。
 
 ```ts type-equiv
 /** A validated session log: header, inherited cut, and events. */
@@ -849,6 +886,13 @@ interface ReadonlySessionData {
   readonly seq: SessionLogOffset
   /** Whether the data holds no event, that is, {@link seq} is 0. */
   readonly isEmpty: boolean
+  /**
+   * Whether every committed event body is resident for synchronous reads.
+   * Absent means complete. A storage-backed data reports false after releasing
+   * any body; state folds that need history then report unavailable rather
+   * than folding only a resident prefix.
+   */
+  readonly allEventsResident?: boolean
   /** Events read from storage, excluding in-memory interrupted-turn closers; only data opened for reading has it. */
   readonly persistedEventCount?: SessionLogOffset
   /**
@@ -856,6 +900,8 @@ interface ReadonlySessionData {
    * @param fromSeq - inclusive start; defaults to 0.
    * @param toSeqExclusive - exclusive end; defaults to {@link seq}.
    * @returns a frozen array of deeply frozen events.
+   * @throws `HarnessError` with code {@link SESSION_EVENT_UNAVAILABLE} when a requested
+   *   event body is no longer resident and this data cannot serve it from storage.
    */
   readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>
   /**
@@ -865,6 +911,8 @@ interface ReadonlySessionData {
    * See the [Agent Note](../../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md).
    * @param seq - event sequence number.
    * @returns the event, or undefined beyond the log.
+   * @throws `HarnessError` with code {@link SESSION_EVENT_UNAVAILABLE} when the event
+   *   is within the log but its body is no longer resident in memory.
    */
   eventAt(seq: SessionSeq): SessionEvent | undefined
   /**
@@ -875,6 +923,8 @@ interface ReadonlySessionData {
    * @param fromSeq - inclusive start; defaults to 0.
    * @param toSeqExclusive - exclusive end; defaults to {@link seq}.
    * @returns a frozen array; the full-log array is reused until the next append.
+   * @throws `HarnessError` with code {@link SESSION_EVENT_UNAVAILABLE} when any
+   *   selected event body is no longer resident in memory.
    */
   snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[]
   /**
@@ -933,10 +983,32 @@ interface SessionData extends ReadonlySessionData {
   /** Release the write handle; idempotent. The view stays readable. */
   close(): Promise<void>
   /**
+   * Release in-memory event bodies after the caller has established that the
+   * current surface and in-flight work hold none of them. A storage-backed
+   * provider releases only sequences its stored prefix covers; otherwise
+   * nothing is released. Released bodies remain readable through {@link readEvents},
+   * while synchronous {@link eventAt} and {@link snapshotEvents} throw
+   * `SESSION_EVENT_UNAVAILABLE` for them.
+   * @param seqs - committed event sequences to release.
+   * @returns whether every requested body is now non-resident; false when this
+   *   provider cannot serve bounded storage reads or its stored prefix does not
+   *   cover every requested sequence.
+   */
+  releaseEvents?(seqs: readonly SessionSeq[]): Promise<boolean>
+  /**
    * Return this data's read-only view.
    * @returns the same object on every call; it shares the events and sees later appends.
    */
   readonlyView(): ReadonlySessionData
+  /**
+   * Return the live accepted-event array a Session surface may share instead of
+   * copying. Implementations that expose this hook must return the same storage
+   * that {@link append} grows; callers must not mutate the returned array. An
+   * entry is `undefined` when that event body was released from memory; the
+   * backing array still has one slot per committed event.
+   * @returns the backing event array, or `undefined` when the provider does not share one.
+   */
+  eventLog?(): readonly (SessionEvent | undefined)[]
 }
 ```
 
@@ -1342,7 +1414,7 @@ Source: [`packages/api/session-controller/src/index.ts`](../../packages/api/sess
 
 ### `ctx.sessionData` — `SessionDataService` (abstract seam)
 
-Service (`ctx.sessionData`) that creates and opens SessionData. Data binds the service instance that created it for its whole lifetime. Once this instance expires, because its plugin unloads or restarts, it creates and opens nothing more: `create` and a provider's `open` refuse with SESSION_DATA_SERVICE_UNAVAILABLE before any storage access, so a fork of data bound to an expired instance is refused and nothing is stored, as if the Session's persistence had failed. A replacement service never adopts existing data. The service also holds the State Map: registered state definitions and, per data view, one cell per key. A prepended `session/event` listener advances every live registration to the committed event in registration order; a read advances the read keys to the log end. A transition that throws stops its key at the watermark before the failure for that data: the key keeps the accepted prefix as its state, reports the thrown value through its meta, and folds no later event; other keys are unaffected. The service warns once per failed key.
+Service (`ctx.sessionData`) that creates and opens SessionData. Data binds the service instance that created it for its whole lifetime. Once this instance expires, because its plugin unloads or restarts, it creates and opens nothing more: `create` and a provider's `open` refuse with SESSION_DATA_SERVICE_UNAVAILABLE before any storage access, so a fork of data bound to an expired instance is refused and nothing is stored, as if the Session's persistence had failed. A replacement service never adopts existing data. The service also holds the State Map: registered state definitions and, per data view, one cell per key. A prepended `session/event` listener advances every live registration to the committed event in registration order; a read advances the read keys to the log end. A transition that throws stops its key at the watermark before the failure for that data: the key keeps the accepted prefix as its state, reports the thrown value through its meta, and folds no later event; other keys are unaffected. A cell that would need event bodies released from memory reports `SESSION_STATE_HISTORY_UNAVAILABLE` instead of folding a partial log. The service warns once per failed key.
 
 ```ts cordis-catalog
 /**
@@ -1474,6 +1546,13 @@ The session store service (`ctx.sessions`): constructs Sessions from Session dat
  * @throws when another definition already owns this event type.
  */
 registerMessageProjection(projection: SessionMessageProjection): () => Promise<void>
+
+/**
+ * Create an incremental surface validator for a complete stored log read in
+ * bounded chunks, using the store's registered message projections.
+ * @returns a validator that accepts events from sequence zero in order.
+ */
+createStoredSurfaceValidator(): StoredSurfaceValidator
 
 /**
  * Enter a session into the store: install the module-private

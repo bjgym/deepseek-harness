@@ -1233,6 +1233,7 @@ function locationIdentity(location: ConversationLocation): string {
 /** Chat target factory contributed to the Conversation view registry. */
 export const chatViewDefinition: ConversationViewDefinition<ChatConversationViewNode, ChatSnapshot> = {
   target: 'chat',
+  accepts: ['turn'],
   create: () => new ChatSnapshotBuilder(),
   isActive: snapshot => snapshot.order.some(key => snapshot.nodes.get(key)?.kind !== 'command'),
 }

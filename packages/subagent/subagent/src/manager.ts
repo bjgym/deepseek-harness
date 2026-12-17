@@ -1429,8 +1429,8 @@ export class SubagentManager {
     return this.trackStartup(root, signal, async (signal) => {
       using source = await this.observeContinuation(childId, signal)
       this.assertAdmitting(root)
-      // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-      const ownEvents = source.events.slice(source.inheritedEventCount)
+      const events = await source.data.readEvents(undefined, SessionLogOffset(source.cursor + 1))
+      const ownEvents = events.slice(source.inheritedEventCount)
       let descriptor: ReturnType<typeof foldSubagentDescriptor>
       try {
         descriptor = foldSubagentDescriptor(ownEvents)
@@ -1461,8 +1461,7 @@ export class SubagentManager {
       let activation: Activation
       try {
         const projectedPreset = source.projections?.values.agentPreset
-        // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-        if (projectedPreset === undefined && source.events.some(event => event.type === 'agent-preset/selected')) {
+        if (projectedPreset === undefined && events.some(event => event.type === 'agent-preset/selected')) {
           throw new SubagentError(`subagent "${childId}" has no agent preset projection for restoration`, 'NOT_RESUMABLE')
         }
         const agentPreset = projectedPreset ?? source.header.agentPreset

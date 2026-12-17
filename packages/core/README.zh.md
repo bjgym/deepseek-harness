@@ -9,7 +9,7 @@ kind: "package-group"
 
 ## 概述
 
-使用 core 包可以构建或扩展能够记录持久会话历史、组装系统提示词、提供工具、选择默认模型并运行模型轮次的 agent。这些包定义每个组合都会使用的共享 API，而可执行的产品组合位于 [`packages/bundle`](../bundle/README.zh.md)。开发 agent 行为或替换其中一项能力时请选择本分组；需要默认可运行组合时，请从 [`dsh-base`](../bundle/base/README.zh.md) 开始。
+使用 core 包可以构建或扩展能够记录持久会话历史、组装系统提示词、提供工具、选择默认模型、运行模型轮次并通告宿主内存压力的 agent。这些包定义每个组合都会使用的共享 API，而可执行的产品组合位于 [`packages/bundle`](../bundle/README.zh.md)。开发 agent 行为或替换其中一项能力时请选择本分组；需要默认可运行组合时，请从 [`dsh-base`](../bundle/base/README.zh.md) 开始。
 
 ## 目录
 
@@ -28,6 +28,7 @@ kind: "package-group"
 | [`session/`](session/README.zh.md) | 会话定义：事件与 header 类型、`Session` 与 `SessionStore` 接口、类型守卫、校验器和纯函数 | 库，不使用 ctx key |
 | [`session-data/`](session-data/README.zh.md) | 会话数据层：只读与可写会话视图、增量状态映射以及抽象数据服务 | `ctx.sessionData` |
 | [`session-store/`](session-store/README.zh.md) | 会话存储：创建、fork 并刷新实时会话；每个 agent 的历史均派生自这些会话的仅追加事件日志 | `ctx.sessions` |
+| [`memory-pressure/`](memory-pressure/README.zh.md) | 面向需要释放可选工作的服务的宿主级 V8 堆软内存压力监控与切换事件 | `ctx.memoryPressure` |
 | [`system-prompt/`](system-prompt/README.zh.md) | 由有序段、工具 schema 与变量进行的系统提示词组装 | `ctx.systemPrompt` |
 | [`tools/`](tools/README.zh.md) | 供循环分发使用的工具注册表与带防护机制的执行流水线 | `ctx.tools` |
 | [`tool-registry-native/`](tool-registry-native/README.zh.md) | 原生根工具注册表：带作用域工具与有界批次执行的直接函数调用 | 注册根到 `ctx.tools` |

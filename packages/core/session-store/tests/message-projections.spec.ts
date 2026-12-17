@@ -22,7 +22,8 @@ declare module '@deepseek-ai/dsh-session/types' {
 const projection: SessionMessageProjection<'test/project'> = {
   type: 'test/project',
   project(event, context) {
-    const source = context.events[event.data.seq - context.baseSeq]!
+    const source = context.eventAt(event.data.seq)
+    if (source === undefined) throw new Error('test projection target is not a current surface node')
     const original = deriveEventMessage(source, context.messages)!
     if (event.data.text === 'reject') throw new Error('rejected decision')
     return new Map([[source.seq, deepFreeze({ ...original, content: [{ type: 'text' as const, text: event.data.text }] })]])
@@ -65,6 +66,42 @@ describe('plugin-owned message projections', () => {
     const folded = foldSurface(session.snapshotEvents(), definitions)
     expect(deriveEventMessage(source, folded.projectedMessages)).toEqual(session.deriveMessages()[0])
     expect(source.data.content).toEqual([{ type: 'text', text: 'original' }])
+  })
+
+  it('drops projected messages for surface nodes a replacement shadows', async () => {
+    const ctx = await memoryContext()
+    const session = (await fixtureSession(ctx, brandString<SessionId>('projected-shadow'), undefined, undefined, undefined, [projection]))
+    const source = input(session)
+    session.append('test/project', { seq: source.seq, text: 'projected' })
+    expect(foldSurface(session.snapshotEvents(), [projection]).projectedMessages.has(source.seq)).toBe(true)
+
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'replacement' }],
+      source: { kind: 'user' },
+    }), {
+      surfaceOp: { op: 'replace', startSeq: source.seq, endSeq: source.seq },
+      sourceEventSeqs: [source.seq],
+    })
+
+    expect(foldSurface(session.snapshotEvents(), [projection]).projectedMessages.has(source.seq)).toBe(false)
+    expect(session.deriveMessages()).toHaveLength(1)
+  })
+
+  it('exposes only current surface event bodies to message projections', async () => {
+    const ctx = await memoryContext()
+    const session = (await fixtureSession(ctx, brandString<SessionId>('projection-current-surface'), undefined, undefined, undefined, [projection]))
+    const source = input(session)
+    session.append('test/project', { seq: source.seq, text: 'projected' })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'replacement' }],
+      source: { kind: 'user' },
+    }), {
+      surfaceOp: { op: 'replace', startSeq: source.seq, endSeq: source.seq },
+      sourceEventSeqs: [source.seq],
+    })
+
+    expect(() => session.append('test/project', { seq: source.seq, text: 'historical' }))
+      .toThrow('test projection target is not a current surface node')
   })
 
   it.each(['projected', 'reject'])('admits message projections through array append (%s)', async (text) => {

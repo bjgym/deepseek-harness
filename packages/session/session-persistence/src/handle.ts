@@ -30,6 +30,45 @@ export interface SessionHandleReadResult {
   readonly events: readonly SessionEvent[]
 }
 
+/**
+ * One bounded, read-only window onto a stored Session's historical event log.
+ * Opening pins the header, inherited cut, and stored event count, so reads
+ * never observe later appends. When an active writer holds the Session, that
+ * count is the stored prefix at open; events accepted but not yet stored are
+ * excluded. A window materializes only the requested range;
+ * it does not validate complete-prefix surface transitions by itself, so callers
+ * that need cross-event proof replay the window through a surface validator or
+ * use a complete observation.
+ */
+export interface SessionReadWindow extends AsyncDisposable {
+  /** Logical Session identity this window addresses. */
+  readonly id: SessionId
+  /** Stored header fixed at window open. */
+  readonly header: SessionHeader
+  /** Exact fork-inherited prefix length stored with the log. */
+  readonly inheritedEventCount: SessionLogOffset
+  /** Number of stored events at the window's pinned cut. */
+  readonly eventCount: SessionLogOffset
+
+  /**
+   * Read a slice of the pinned stored prefix.
+   * @param offset - first logical event seq to include; defaults to `0`.
+   * @param length - maximum number of events to return; clamped to the pinned
+   *   cut. An offset at or past the pinned cut returns an empty list.
+   * @param options - optional cancellation.
+   * @returns the caller-owned outer slice plus the ownership state of its event values.
+   * @throws {SessionHandleClosedError} after the window has been closed.
+   * @throws {SessionReadWindowUnavailableError} when the stored representation
+   *   can no longer serve the pinned window.
+   */
+  read(offset?: number, length?: number, options?: SessionHandleReadOptions): Promise<SessionHandleReadResult>
+
+  /**
+   * Release the window. Idempotent, asynchronous, and deliberately not cancellable.
+   */
+  close(): Promise<void>
+}
+
 /** Options for {@link SessionHandle.append}. */
 export interface SessionHandleAppendOptions {
   /** Optional cancellation observed before the write starts. */

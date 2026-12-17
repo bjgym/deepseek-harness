@@ -24,8 +24,11 @@ import { SessionSeq, type Session, type SessionEvent } from '@deepseek-ai/dsh-se
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { frameSummary } from './summarizer.ts'
 import type { SummarizationInput, SummaryResult } from './summarizer.ts'
+import type { CompactionEntryState } from './entry-state.ts'
 interface RegionDependencies {
   readonly meter: TokenMeter
+  /** Current projected compaction entry and marker facts for one Session. */
+  entryState(session: Session): CompactionEntryState
   summarize(input: SummarizationInput, agent: Agent, signal?: AbortSignal): Promise<SummaryResult>
   recover(error: unknown, agent: Agent, sourceEventSeqs: readonly SessionSeq[], signal?: AbortSignal): boolean
 }
@@ -58,16 +61,10 @@ interface CompactionTransactionOptions {
   readonly owner: 'current-turn' | null
   /** Surface relationship that must survive asynchronous summarization. */
   readonly stability: 'whole-surface' | 'selected-span'
-  /** Optional durability checkpoint after a successfully closed bracket. */
+  /** Durability checkpoint after a closed bracket, awaited before a live caller releases retired bodies. */
   readonly flush?: () => Promise<void>
   /** Manual command that initiated this transaction, when present. */
   readonly sourceCommandId?: CommandId
-}
-
-interface CompactionEntryState {
-  readonly openTurn: number | null
-  readonly unmatchedCompactionStart: SessionEvent<'compaction/start'> | undefined
-  readonly latestEndSeedSeq: SessionSeq | undefined
 }
 
 /**
@@ -182,12 +179,8 @@ export async function compactSurfaceRegion(
 ): Promise<CompactionResult> {
   if (options.owner === null) signal?.throwIfAborted()
   const selection = validateSurfaceRegion(session, start, end)
-  const entryState = inspectCompactionEntryState(session)
-  assertCompactionInactive(
-    entryState.unmatchedCompactionStart,
-    entryState.latestEndSeedSeq,
-    'compaction',
-  )
+  const entryState = dependencies.entryState(session)
+  assertCompactionInactive(entryState, 'compaction')
 
   let owner: number | null
   if (options.owner === null) {
@@ -302,18 +295,13 @@ function throwManualFailure(failure: TransactionFailure): never {
 /**
  * Reject a durable unmatched compaction marker unless a later constructor-seed
  * boundary proves that its owner belongs to an earlier session lifecycle.
- * @param unmatchedCompactionStart - latest unmatched opening marker, if any.
- * @param latestEndSeedSeq - newest constructor-seed boundary, if any.
+ * @param entryState - projected compaction entry and marker facts.
  * @param stage - operation label included in the busy diagnostic.
  */
-function assertCompactionInactive(
-  unmatchedCompactionStart: SessionEvent<'compaction/start'> | undefined,
-  latestEndSeedSeq: SessionSeq | undefined,
-  stage: string,
-): void {
-  if (unmatchedCompactionStart === undefined
-    || (latestEndSeedSeq !== undefined
-      && latestEndSeedSeq > unmatchedCompactionStart.seq)) return
+function assertCompactionInactive(entryState: CompactionEntryState, stage: string): void {
+  if (entryState.unmatchedCompactionStartSeq === null
+    || (entryState.latestEndSeedSeq !== null
+      && entryState.latestEndSeedSeq > entryState.unmatchedCompactionStartSeq)) return
   throw new ManualCompactionError(
     'busy',
     `${stage}: compaction already in progress; the session compaction lock is already active`,
@@ -322,16 +310,11 @@ function assertCompactionInactive(
 
 /**
  * Recheck the durable compaction lock after an asynchronous policy decision.
- * @param session - session whose latest marker state is inspected.
+ * @param entryState - projected compaction entry and marker facts.
  * @param stage - operation label included in the busy diagnostic.
  */
-export function assertNoActiveCompaction(session: Session, stage: string): void {
-  const entryState = inspectCompactionEntryState(session)
-  assertCompactionInactive(
-    entryState.unmatchedCompactionStart,
-    entryState.latestEndSeedSeq,
-    stage,
-  )
+export function assertNoActiveCompaction(entryState: CompactionEntryState, stage: string): void {
+  assertCompactionInactive(entryState, stage)
 }
 
 /** Validate one requested surface-position span before asynchronous work begins. */
@@ -566,41 +549,4 @@ function buildSummarizationInput(
     ...header?.tools === undefined ? {} : { tools: header.tools },
     messages: system === null ? regionMessages : [system, ...regionMessages],
   }
-}
-
-/** Inspect open-turn, unmatched-compaction, and latest seed-boundary state independently. */
-function inspectCompactionEntryState(session: Session): CompactionEntryState {
-  let openTurn: number | null = null
-  let openTurnStateKnown = false
-  let unmatchedCompactionStart: SessionEvent<'compaction/start'> | undefined
-  let compactionEntryStateKnown = false
-  let latestEndSeedSeq: SessionSeq | undefined
-  for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
-    // Existing Session history read; migration deferred.
-    // oxlint-disable-next-line typescript/no-non-null-assertion, typescript/no-deprecated
-    const event = session.eventAt(SessionSeq(seq))!
-    if (latestEndSeedSeq === undefined && event.type === 'session/end-seed') {
-      latestEndSeedSeq = event.seq
-    }
-    if (!compactionEntryStateKnown) {
-      if (event.type === 'compaction/start') {
-        unmatchedCompactionStart = event
-        compactionEntryStateKnown = true
-      } else if (event.type === 'compaction/end') {
-        compactionEntryStateKnown = true
-      }
-    }
-    if (!openTurnStateKnown) {
-      if (event.type === 'turn/start') {
-        openTurn = event.data.turn
-        openTurnStateKnown = true
-      } else if (event.type === 'turn/end') {
-        openTurnStateKnown = true
-      }
-    }
-    if (openTurnStateKnown
-      && compactionEntryStateKnown
-      && latestEndSeedSeq !== undefined) break
-  }
-  return { openTurn, unmatchedCompactionStart, latestEndSeedSeq }
 }

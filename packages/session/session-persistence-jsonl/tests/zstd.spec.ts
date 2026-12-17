@@ -14,6 +14,7 @@ import {
 } from '../src/format.ts'
 import {
   compressZstdFrame, createZstdFrameDecoder, decompressZstdFrame, decompressZstdPrefix, scanZstdFrames,
+  scanZstdFramesFromFile,
   type ZstdFrameDecoder,
 } from '../src/zstd.ts'
 import { NodePrivateZstdFrameDecoder } from '../src/zstd-private-decoder.ts'
@@ -209,6 +210,55 @@ describe('Zstandard frame structure', () => {
       expect(Buffer.concat(plaintext).toString()).toBe('header\nevent\n')
     } finally {
       decoder.close()
+    }
+  })
+
+  it('scans complete frames from a bounded file handle without reading payloads', async () => {
+    const root = await freshRoot()
+    const path = join(root, 'frames.zst')
+    const first = await compressZstdFrame('header\n')
+    const second = await compressZstdFrame('event\n')
+    const stream = Buffer.concat([first, second])
+    await writeFile(path, stream)
+    const handle = await open(path, 'r')
+    try {
+      expect(await scanZstdFramesFromFile(handle, stream.length)).toEqual({
+        frames: [{ start: 0, end: first.length }, { start: first.length, end: stream.length }],
+      })
+      expect(await scanZstdFramesFromFile(handle, first.length)).toEqual({
+        frames: [{ start: 0, end: first.length }],
+      })
+      expect(await scanZstdFramesFromFile(handle, stream.length - 1)).toEqual({
+        frames: [{ start: 0, end: first.length }],
+        tornStart: first.length,
+      })
+    } finally {
+      await handle.close()
+    }
+
+    const rle = Buffer.concat([
+      MAGIC,
+      Buffer.from([0x20, 0x01]),
+      Buffer.from([(1 << 3) | (1 << 1) | 1, 0, 0]),
+      Buffer.from([0x41]),
+    ])
+    const firstStructural = emptyStructuralFrame(0x00)
+    const secondStructural = emptyStructuralFrame(0x24)
+    const structural = Buffer.concat([firstStructural, secondStructural, rle])
+    const structuralPath = join(root, 'structural.zst')
+    await writeFile(structuralPath, structural)
+    const structuralHandle = await open(structuralPath, 'r')
+    try {
+      const secondEnd = firstStructural.length + secondStructural.length
+      expect(await scanZstdFramesFromFile(structuralHandle, structural.length)).toEqual({
+        frames: [
+          { start: 0, end: firstStructural.length },
+          { start: firstStructural.length, end: secondEnd },
+          { start: secondEnd, end: structural.length },
+        ],
+      })
+    } finally {
+      await structuralHandle.close()
     }
   })
 

@@ -72,6 +72,17 @@ export const releasedV4SessionFormatCodec = Object.freeze({
     assertV4RowAdmission(event)
     return releasedV2SessionFormatCodec.encodeEvent(event)
   },
+  /**
+   * Decode one physical event row at a caller-supplied sequence for bounded storage reads.
+   * Applies V4 admission and released row framing without complete-log relationships or inherited-cut rules.
+   * @param value - physical JSON event row.
+   * @param expectedSeq - sequence the row must carry.
+   * @returns the decoded logical event.
+   */
+  decodeRowAt(value: unknown, expectedSeq: number): SessionFormatEvent {
+    assertV4RowAdmission(value)
+    return releasedV2SessionFormatCodec.decodeRowAt(value, expectedSeq)
+  },
 } satisfies SessionFormatCodec & SessionFormatCurrentEncoder)
 
 /**

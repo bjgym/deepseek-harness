@@ -19,6 +19,16 @@ function restore(events: readonly SessionFormatEvent[], sourceHeader = header) {
 }
 
 describe('V4 framing and restoration', () => {
+  it('decodes one indexed row with V4 admission and without a preceding prefix', () => {
+    const indexed = { ...fact, seq: 5 }
+    const row = releasedV4SessionFormatCodec.encodeEvent(indexed)
+    expect(releasedV4SessionFormatCodec.decodeRowAt(row, 5)).toEqual(indexed)
+    expect(() => releasedV4SessionFormatCodec.decodeRowAt(row, 4)).toThrow(/seq/)
+    expect(() => releasedV4SessionFormatCodec.decodeRowAt({
+      type: 'tool/result', seq: 0, time: 1, data: { message: { role: 'user' } },
+    }, 0)).toThrow(/first-class message/)
+  })
+
   it('reuses released V2 physical framing and round trips native V4 rows', () => {
     const physical = releasedV4SessionFormatCodec.encodeHeader(header, 0)
     expect(physical).toEqual({ type: 'session', ...header })

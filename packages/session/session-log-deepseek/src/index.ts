@@ -174,28 +174,69 @@ export function acceptedThrough(session: Session): SessionSeqCursor {
     if (event === undefined) {
       throw new Error(`session-log-deepseek: missing event ${String(index)} below captured length ${String(length)}`)
     }
-    if (event.type !== 'session-log-deepseek/delivery-accepted') continue
-    const acceptedFormatVersion = event.data.sessionFormatVersion ?? 0
-    if (!Number.isSafeInteger(acceptedFormatVersion)
-      || acceptedFormatVersion < 0
-      || Object.is(acceptedFormatVersion, -0)) {
-      throw new Error(`session-log-deepseek: malformed acceptance format version at seq ${event.seq}`)
-    }
-    if (acceptedFormatVersion !== session.header.version) continue
-    let acceptedSeq: SessionSeqType
-    try {
-      acceptedSeq = SessionSeq(event.data.throughSeq)
-    } catch {
-      throw new Error(`session-log-deepseek: malformed acceptance watermark at seq ${event.seq}`)
-    }
-    if (typeof event.data.sessionId !== 'string' || event.data.sessionId.length === 0
-      || acceptedSeq >= event.seq) {
-      throw new Error(`session-log-deepseek: malformed acceptance watermark at seq ${event.seq}`)
-    }
-    if (event.data.sessionId !== session.id) continue
-    if (acceptedSeq > throughSeq) throughSeq = acceptedSeq
+    throughSeq = applyAcceptanceEvent(session, event, throughSeq)
   }
   acceptanceFolds.set(session, { scannedEvents: length, throughSeq })
+  return throughSeq
+}
+
+/**
+ * Fold one acceptance event, validating its format version and watermark.
+ * @param session - Session whose header version and identity must match.
+ * @param event - candidate acceptance event.
+ * @param throughSeq - greatest accepted sequence before this event.
+ * @returns the updated accepted watermark.
+ */
+function applyAcceptanceEvent(
+  session: Session,
+  event: SessionEvent,
+  throughSeq: SessionSeqCursor,
+): SessionSeqCursor {
+  if (event.type !== 'session-log-deepseek/delivery-accepted') return throughSeq
+  const acceptedFormatVersion = event.data.sessionFormatVersion ?? 0
+  if (!Number.isSafeInteger(acceptedFormatVersion)
+    || acceptedFormatVersion < 0
+    || Object.is(acceptedFormatVersion, -0)) {
+    throw new Error(`session-log-deepseek: malformed acceptance format version at seq ${event.seq}`)
+  }
+  if (acceptedFormatVersion !== session.header.version) return throughSeq
+  let acceptedSeq: SessionSeqType
+  try {
+    acceptedSeq = SessionSeq(event.data.throughSeq)
+  } catch {
+    throw new Error(`session-log-deepseek: malformed acceptance watermark at seq ${event.seq}`)
+  }
+  if (typeof event.data.sessionId !== 'string' || event.data.sessionId.length === 0
+    || acceptedSeq >= event.seq) {
+    throw new Error(`session-log-deepseek: malformed acceptance watermark at seq ${event.seq}`)
+  }
+  if (event.data.sessionId !== session.id) return throughSeq
+  return acceptedSeq > throughSeq ? acceptedSeq : throughSeq
+}
+
+/**
+ * Scan the un-observed acceptance prefix through the Session's storage-backed
+ * range read. The cached watermark advances monotonically when concurrent
+ * readers scan overlapping ranges.
+ * @param session - live Session whose acceptance events are folded.
+ * @returns the greatest accepted sequence, or `-1` before any acceptance.
+ */
+async function acceptedThroughStored(session: Session): Promise<SessionSeqCursor> {
+  const previous = acceptanceFolds.get(session)
+  let throughSeq = previous?.throughSeq ?? -1
+  const start = previous?.scannedEvents ?? SessionLogOffset(0)
+  const end = session.seq
+  const events = start === end ? [] : await session.readEvents(start, end)
+  for (const event of events) throughSeq = applyAcceptanceEvent(session, event, throughSeq)
+  const current = acceptanceFolds.get(session)
+  if (current !== undefined && current.scannedEvents >= end) {
+    const merged = throughSeq > current.throughSeq ? throughSeq : current.throughSeq
+    if (merged > current.throughSeq) {
+      acceptanceFolds.set(session, { scannedEvents: current.scannedEvents, throughSeq: merged })
+    }
+    return merged
+  }
+  acceptanceFolds.set(session, { scannedEvents: end, throughSeq })
   return throughSeq
 }
 
@@ -251,9 +292,8 @@ export class SessionLogDeepSeekService extends Service {
           if (exclude(upload)) return undefined
         }
 
-        const afterSeq = acceptedThrough(session)
-        // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-        const pending = session.snapshotEvents(SessionLogOffset(afterSeq + 1))
+        const afterSeq = await acceptedThroughStored(session)
+        const pending = await session.readEvents(SessionLogOffset(afterSeq + 1))
         const envelope = {
           version: 1,
           sessionFormatVersion: session.header.version,

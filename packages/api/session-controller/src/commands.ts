@@ -91,6 +91,8 @@ export class SessionCommandController {
     messages: Set<MessageId>
     requests: Set<SessionRequestId>
   }>()
+  /** Serializes the final acceptance check and inbox insertion per Agent. */
+  private readonly promptAcceptanceChains = new WeakMap<Agent, Promise<void>>()
 
   private continuation!: ProjectionHandle<ContinuationState>
 
@@ -272,16 +274,13 @@ export class SessionCommandController {
     if (request.origin === 'side' && source.header.origin === 'side') {
       throw new RemoteError('gateway/bad-request', 'a side conversation cannot be the source of another side conversation', {})
     }
-    // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-    const boundary = atSeq ?? latestCompletedPrefixBoundary(source.events)
-    // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-    if (boundary === undefined || source.events[boundary]?.seq !== boundary) {
+    const boundary = atSeq ?? latestCompletedPrefixBoundary(await source.data.readEvents())
+    if (boundary === undefined || boundary > source.cursor) {
       throw new RemoteError(
         'session/fork-unavailable',
         request.atSeq === undefined
           ? `session "${request.sessionId}" has no completed turn to fork from`
-          // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-          : `event ${String(request.atSeq)} does not exist in session "${request.sessionId}" (last seq: ${String(source.events.at(-1)?.seq ?? 'none')})`,
+          : `event ${String(request.atSeq)} does not exist in session "${request.sessionId}" (last seq: ${source.cursor === -1 ? 'none' : String(source.cursor)})`,
         { sessionId: request.sessionId },
       )
     }
@@ -345,7 +344,7 @@ export class SessionCommandController {
    */
   async prompt(request: SessionPromptRequest, source: MessageSource): Promise<SessionPromptValue> {
     const agent = await this.resolveAgent(request.sessionId)
-    if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+    if (await this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
     if (request.content.length === 0) {
       try {
         return await agent.runMaintenance(() => {
@@ -371,7 +370,7 @@ export class SessionCommandController {
     const hasImage = admission.content.some(part => part.type === 'image')
     const admit = async (): Promise<SessionPromptValue> => {
       try {
-        if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+        if (await this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
         if (hasImage) {
           const current = agent.model.current()
           if (current !== undefined) {
@@ -386,21 +385,23 @@ export class SessionCommandController {
           }
         }
         const content = await this.ctx.attachments.admitPromptContent(admission.content)
-        if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
-        const message: UserMessage = createUserMessage({ content, source })
-        if (this.ctx.agents.get(agent.id) !== agent) {
-          throw new RemoteError(
-            'session/not-found',
-            `session "${agent.id}" was disposed during prompt admission`,
-            { sessionId: agent.id },
-          )
-        }
-        using binding = this.ctx.fileUploads.bindPrompt(agent, admission.receiptIds, request.requestId)
-        if (request.mode === 'steer') agent.steer(message)
-        else agent.followup(message)
-        binding.commit()
+        await this.serializePromptAcceptance(agent, async () => {
+          if (await this.hasPromptRequest(agent.session, request.requestId)) return
+          const message: UserMessage = createUserMessage({ content, source })
+          if (this.ctx.agents.get(agent.id) !== agent) {
+            throw new RemoteError(
+              'session/not-found',
+              `session "${agent.id}" was disposed during prompt admission`,
+              { sessionId: agent.id },
+            )
+          }
+          using binding = this.ctx.fileUploads.bindPrompt(agent, admission.receiptIds, request.requestId)
+          if (request.mode === 'steer') agent.steer(message)
+          else agent.followup(message)
+          binding.commit()
+        })
       } catch (error) {
-        if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+        if (await this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
         if (remoteErrorOf(error) !== undefined) throw error
         if (error instanceof AttachmentError) {
           throw new RemoteError('session/attachment-invalid', error.message, { reason: error.code })
@@ -414,15 +415,15 @@ export class SessionCommandController {
   }
 
   /** Recover first input acceptance, including claimed or removed messages, from unseen log entries. */
-  private hasPromptRequest(session: Session, requestId: SessionRequestId): boolean {
+  private async hasPromptRequest(session: Session, requestId: SessionRequestId): Promise<boolean> {
     let receipts = this.promptReceipts.get(session)
     if (receipts === undefined) {
       receipts = { offset: SessionLogOffset(0), messages: new Set(), requests: new Set() }
       this.promptReceipts.set(session, receipts)
     }
     if (receipts.offset !== session.seq) {
-      // oxlint-disable-next-line typescript/no-deprecated -- Existing prompt retry history read, retained for acceptance recovery.
-      for (const event of session.snapshotEvents(receipts.offset)) {
+      const end = session.seq
+      for (const event of await session.readEvents(receipts.offset, end)) {
         if (event.type !== 'agent/inbox/spliced' && event.type !== 'user/message') continue
         const messages = event.type === 'agent/inbox/spliced' ? event.data.inserted : [event.data]
         for (const message of messages) {
@@ -434,9 +435,16 @@ export class SessionCommandController {
           if ((source.kind === 'user' || source.kind === 'retry') && 'rpcId' in source) receipts.requests.add(source.rpcId)
         }
       }
-      receipts.offset = session.seq
+      receipts.offset = end
     }
     return receipts.requests.has(requestId)
+  }
+
+  /** Serialize the final prompt acceptance check and insertion for one Agent. */
+  private serializePromptAcceptance<Value>(agent: Agent, operation: () => Promise<Value>): Promise<Value> {
+    const result = (this.promptAcceptanceChains.get(agent) ?? Promise.resolve()).then(operation)
+    this.promptAcceptanceChains.set(agent, result.then(() => undefined, () => undefined))
+    return result
   }
 
   private async requireModel(selection: Pick<AgentModelSelection, 'provider' | 'model'>): Promise<void> {

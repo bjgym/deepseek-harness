@@ -16,6 +16,7 @@ File-mention providers receive the viewed Session ID with the closing-turn owner
 
 ## Table of Contents
 
+- [Conversation views](#conversation-views)
 - [Reference previews](#reference-previews)
 - [Hidden Chat rows](#system-prompt-row)
 - [Command and failure rows](#command-and-failure-rows)
@@ -30,6 +31,13 @@ File-mention providers receive the viewed Session ID with the closing-turn owner
 - [Dev Note](#dev-note)
 
 -----
+
+<a id="conversation-views"></a>
+## Conversation views
+
+This package registers two `conversation.view` entries: Summary and Chat. Summary is the shipped default View for a Session without a stored preference, and the shell's `defaultView` Config field can name another registered View; Summary reads the Host [turnOutline](../../session/session-turn-outline/README.md) projection instead of a Chat target snapshot and lists Turns newest first with bounded prompt and response previews. Selecting a row selects Chat at that Turn through the `turn` focus kind; Chat pages an unloaded Turn through its existing loader. Summary renders no reasoning or tool rows. While inherited history is folded, Summary uses the loaded Chat Turns rather than the whole-log outline.
+
+Chat remains the detailed transcript and accepts the `turn` focus kind. The [shell View rules](../ui-conversation/README.md#shell-and-standard-props) own selection and fallback; this package supplies both Views. Summary shows the Session opening hint or error in place of the list and an empty message when no Turn summary is available.
 
 <a id="reference-previews"></a>
 ## Reference previews

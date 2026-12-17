@@ -73,6 +73,19 @@ export const releasedV3SessionFormatCodec = Object.freeze({
     assertV3Event(event)
     return releasedV2SessionFormatCodec.encodeEvent(event)
   },
+  /**
+   * Decode one released physical event row at a caller-supplied sequence for bounded storage reads.
+   * Applies V3 admission and canonical row validation without complete-log recovery or inherited-cut rules.
+   * @param value - physical JSON event row.
+   * @param expectedSeq - sequence the row must carry.
+   * @returns the decoded logical event.
+   */
+  decodeRowAt(value: unknown, expectedSeq: number): SessionFormatEvent {
+    assertV3RowAdmission(value)
+    const event = releasedV2SessionFormatCodec.decodeRowAt(value, expectedSeq)
+    assertV3Event(event)
+    return event
+  },
 } satisfies SessionFormatCodec & SessionFormatCurrentEncoder)
 
 /**

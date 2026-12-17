@@ -240,10 +240,8 @@
     "5e425c7973ca38e1fbbb7c98658b1fba56bcbaca70b663ebeb9e90905ea19841": 1
   },
   "packages/api/session-controller/tests/transport.host.spec.ts": {
-    "4abeb60a0c2cd7447b66f5a2c73ff0adbbc9608d295c0c94d3a362c768233b2b": 1,
     "4e6289bbcd36e12927fd2ac87dc09b4de8ac884f2a0041af58383a0144b8b9b1": 1,
-    "ac0a86d16dd1fa30322d4ca2becc1864f716b08efd5826d74b271f07d0f3d605": 1,
-    "dc2f3b946d1994a23ad82426c87326a6c50a477719f9ae1b4687087522d9571b": 1
+    "ac0a86d16dd1fa30322d4ca2becc1864f716b08efd5826d74b271f07d0f3d605": 1
   },
   "packages/api/terminal-controller/src/index.ts": {
     "04bc8a44533574365dfedf563e2356458bcf95f990a00906938c977c1d683356": 2

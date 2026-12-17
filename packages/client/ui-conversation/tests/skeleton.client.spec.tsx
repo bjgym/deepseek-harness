@@ -776,6 +776,19 @@ describe('ConversationRoot resident composer', () => {
     expect(b.view.getByRole('tablist').hasAttribute('data-conversation-tabs')).toBe(true)
   })
 
+  it('renders the tab marked as the configured fallback when no selection is stored', () => {
+    const viewTabs: ViewTab[] = [
+      { id: 'summary', label: 'Summary' },
+      { id: 'chat', label: 'Chat', fallback: true },
+    ]
+    const b = mount(sessionSnapshotOf(), undefined, undefined, { viewTabs })
+    expect(b.view.getByTestId('view-chat')).toBeTruthy()
+    expect(b.view.queryByTestId('view-summary')).toBeNull()
+    expect(b.view.getByRole('tab', { name: 'Chat' }).getAttribute('aria-selected')).toBe('true')
+    act(() => { b.store.actions.setView('summary') })
+    expect(b.view.getByTestId('view-summary')).toBeTruthy()
+  })
+
   it('keeps Chat outside at the narrowest width even when it registers after other Views', () => {
     const viewTabs = ['trajectory', 'timeline', 'chat', 'notes'].map(id => ({ id, label: id }))
     const b = mount(sessionSnapshotOf(), undefined, undefined, { viewTabs, entryActions: true })

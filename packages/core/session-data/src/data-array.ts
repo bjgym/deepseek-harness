@@ -7,7 +7,7 @@ import { HarnessError } from '@deepseek-ai/dsh-error'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import { needsInheritedSeedMarker, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { CheckSessionLogResult, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
-import { SESSION_DATA_READONLY, SESSION_DATA_SERVICE_UNAVAILABLE } from './data.ts'
+import { SESSION_DATA_READONLY, SESSION_DATA_SERVICE_UNAVAILABLE, SESSION_EVENT_UNAVAILABLE } from './data.ts'
 import type {
   ReadonlySessionData, SessionData, SessionDataService, SessionForkOptions, SessionStateEntry, SessionStateKeySelection,
   SessionStateSnapshot,
@@ -27,8 +27,8 @@ export class ReadonlyArraySessionData implements ReadonlySessionData {
   readonly inheritedEventCount: SessionLogOffset
   /** The `sessionData` service the data was constructed with. */
   readonly #service: SessionDataService
-  /** Accepted events; `append` grows them only on writable instances. */
-  protected readonly events: SessionEvent[]
+  /** Accepted events; `append` grows them only on writable instances, and a released body leaves an empty slot. */
+  protected readonly events: (SessionEvent | undefined)[]
   /** Cached immutable full snapshot, reused until the next append. */
   protected eventsSnapshot: readonly SessionEvent[] | undefined
   private view: ReadonlySessionData | undefined
@@ -61,6 +61,10 @@ export class ReadonlyArraySessionData implements ReadonlySessionData {
     return this.events.length === 0
   }
 
+  get allEventsResident(): boolean {
+    return true
+  }
+
   /**
    * Transitional synchronous random access for the projection registry only.
    * @deprecated Existing logic may remain unmigrated for now, but new calls are prohibited.
@@ -68,7 +72,12 @@ export class ReadonlyArraySessionData implements ReadonlySessionData {
    * See the [Agent Note](../../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md).
    */
   eventAt(seq: SessionSeq): SessionEvent | undefined {
-    return this.events[seq]
+    const event = this.events[seq]
+    if (event === undefined) {
+      if (seq < this.events.length) this.eventUnavailable(seq)
+      return undefined
+    }
+    return event
   }
 
   /**
@@ -81,11 +90,19 @@ export class ReadonlyArraySessionData implements ReadonlySessionData {
     fromSeq: SessionLogOffset = SessionLogOffset(0),
     toSeqExclusive: SessionLogOffset = this.seq,
   ): readonly SessionEvent[] {
-    if (fromSeq === 0 && toSeqExclusive === this.events.length) {
-      this.eventsSnapshot ??= Object.freeze([...this.events])
-      return this.eventsSnapshot
+    const length = this.events.length
+    const start = Math.max(0, Math.min(fromSeq, length))
+    const end = Math.max(start, Math.min(toSeqExclusive, length))
+    if (start === 0 && end === length && this.eventsSnapshot !== undefined) return this.eventsSnapshot
+    const selected: SessionEvent[] = []
+    for (let seq = start; seq < end; seq++) {
+      const event = this.events[seq]
+      if (event === undefined) this.eventUnavailable(SessionSeq(seq))
+      selected.push(event)
     }
-    return Object.freeze(this.events.slice(fromSeq, toSeqExclusive))
+    const snapshot = Object.freeze(selected)
+    if (start === 0 && end === length) this.eventsSnapshot = snapshot
+    return snapshot
   }
 
   readEvents(
@@ -138,6 +155,31 @@ export class ReadonlyArraySessionData implements ReadonlySessionData {
     this.eventsSnapshot = undefined
   }
 
+  /**
+   * Throw the typed unavailable error for a committed event whose body was released.
+   * @param seq - sequence whose body is not resident.
+   * @param detail - explanation of the unavailable read path.
+   * @returns never; always throws `SESSION_EVENT_UNAVAILABLE`.
+   */
+  protected eventUnavailable(
+    seq: SessionSeq,
+    detail = 'the event body is no longer resident; use readEvents',
+  ): never {
+    throw new HarnessError(
+      `session "${this.header.id}" event ${seq} is unavailable: ${detail}`,
+      SESSION_EVENT_UNAVAILABLE,
+    )
+  }
+
+  /**
+   * Return the live array this data's accepted events occupy.
+   * @returns the same mutable array Session surface validation reads; released
+   *   event bodies leave empty slots. Callers must not mutate it.
+   */
+  eventLog(): readonly (SessionEvent | undefined)[] {
+    return this.events
+  }
+
   /** Do nothing: array data owns no write handle; see {@link SessionData.flush}. */
   flush(): Promise<void> {
     return Promise.resolve()
@@ -167,6 +209,10 @@ class ReadonlySessionDataView implements ReadonlySessionData {
 
   get isEmpty(): boolean {
     return this.source.isEmpty
+  }
+
+  get allEventsResident(): boolean {
+    return this.source.allEventsResident
   }
 
   readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]> {

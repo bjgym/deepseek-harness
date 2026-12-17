@@ -298,6 +298,10 @@ interface SessionEventWindow {
 }
 ```
 
+## 有界历史窗口
+
+`openStoredHistoryWindow(sessionId, signal?)` 仅对已存尾部结束于未打开轮次之外的合格冷 Session 返回持久化层固定的 [`SessionReadWindow`](persistence.zh.md#bounded-history-windows)。实时 Session 或不可用/不支持的表示返回 `undefined`；调用方对这些情况、缺失、损坏与投影，保留完整 observation 路径。窗口固定 header、继承 cut 与已存事件计数，并且只读取请求范围。`validateStoredHistorySurface(window, signal?)` 会在已注册的消息投影下重放返回窗口的固定前缀，验证跨事件 surface 关系，同时只保留当前 surface 与请求 header；当历史页选中需要跨事件证明的记录时，调用方使用它，拒绝时仍可回退到完整 observation。
+
 ## 事件关系
 
 事件追踪会区分位置替换与被引用为来源的事件。除 `replacementChain` 外，每个 seq 列表都只包含直接链接；该链从目标沿直接 replacer 追踪到最终的位置替换。
@@ -395,6 +399,31 @@ getListMetadata(session: Session): SessionListMetadata
  * @returns a caller-owned observation lease.
  */
 observeSession( sessionId: SessionId, options: SessionObservationOptions = {}, ): Promise<SessionObservation>
+
+/**
+ * Open a bounded read window over one cold Session when its backing
+ * persistence supports the capability and the stored log ends outside an
+ * open turn. A live Session, unsupported provider or representation, and an
+ * interrupted tail return `undefined`; callers keep the complete observation
+ * path for those cases and for absence, corruption, or projections. The
+ * window itself does not validate the complete surface; callers use
+ * {@link validateStoredHistorySurface} for pages that require cross-event proof.
+ * @param sessionId - logical Session identity.
+ * @param signal - optional cancellation for opening and the tail check.
+ * @returns a pinned history window, or `undefined` when bounded history is unavailable.
+ */
+async openStoredHistoryWindow( sessionId: SessionId, signal?: AbortSignal, ): Promise<SessionReadWindow | undefined>
+
+/**
+ * Validate the complete surface of one pinned stored-history prefix by
+ * reading it in bounded chunks. The window remains owned by the caller; this
+ * method does not close it. Only the current surface and request headers are
+ * retained while older non-surface history is released.
+ * @param window - pinned window covering the stored prefix from seq 0.
+ * @param signal - optional cancellation.
+ * @throws when the stored range is unavailable, incomplete, or fails surface validation under the registered projections.
+ */
+async validateStoredHistorySurface( window: SessionReadWindow, signal?: AbortSignal, ): Promise<void>
 
 /**
  * Search the live-preferred logical corpus and group by session.
@@ -512,7 +541,7 @@ async traceEvent(request: SessionEventTraceRequest, signal?: AbortSignal): Promi
 async readEvent(request: SessionEventReadRequest, signal?: AbortSignal): Promise<SessionEventWindow>
 ```
 
-Types: [Session](session.zh.md) · [SessionId](core.zh.md) · [SessionTitleSnapshot](session-title.zh.md)
+Types: [Session](session.zh.md) · [SessionId](core.zh.md) · [SessionReadWindow](persistence.zh.md) · [SessionTitleSnapshot](session-title.zh.md)
 
 Source: [`packages/session-query/session-query/src/index.ts`](../../packages/session-query/session-query/src/index.ts)
 <!-- END GENERATED cordis-surface -->

@@ -4,6 +4,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset, SessionSeq, SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader, SessionId as SessionIdType } from '@deepseek-ai/dsh-session'
+import { ReadonlyArraySessionData } from '@deepseek-ai/dsh-session-data'
 import type { SessionStateDefinition } from '@deepseek-ai/dsh-session-data'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionPersistence, {
@@ -23,8 +24,10 @@ import type {
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import { createLiveSession, prepareStoredSession } from '@deepseek-ai/dsh-agent-loop-testkit'
+import type { MemoryPressureSnapshot } from '@deepseek-ai/dsh-memory-pressure'
 import { describe, expect, it, vi } from 'vitest'
 import { SessionObservationReader } from '../src/observation.ts'
+import { TestSessionQueryEngine } from './test-service.ts'
 
 declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionMap {
@@ -51,6 +54,18 @@ function messageEvent(seq: number, text: string): SessionEvent {
       content: [{ type: 'text', text }], source: { kind: 'user' },
     }),
     surfaceOp: 'append',
+  }
+}
+
+function pressure(level: MemoryPressureSnapshot['level']): MemoryPressureSnapshot {
+  return {
+    level,
+    heapUsedBytes: 800,
+    heapLimitBytes: 1000,
+    sampledAt: 1,
+    samples: 1,
+    softTransitions: level === 'soft' ? 1 : 0,
+    resumedTransitions: level === 'normal' ? 1 : 0,
   }
 }
 
@@ -335,6 +350,24 @@ describe('SessionObservationReader cold path', () => {
     await ctx.fiber.dispose()
   })
 
+  it('materializes prepared events only on first read', async () => {
+    const ctx = await readerContext()
+    const meta = header('prepared-lazy-events')
+    const store = new Map([[meta.id, { header: meta, events: [messageEvent(0, 'stored')], revision: 'r1' }]])
+    ctx.provide('sessionPersistence', stubPersistence(store, { stat: 0, open: 0, read: 0 }))
+    const snapshots = vi.spyOn(ReadonlyArraySessionData.prototype, 'snapshotEvents')
+    try {
+      using observed = await new SessionObservationReader(ctx).read(meta.id, { projectionMode: 'none' })
+      expect(snapshots).not.toHaveBeenCalled()
+      expect(observed.cursor).toBe(0)
+      expect(observed.events.map(event => event.type)).toEqual(['user/message'])
+      expect(snapshots).toHaveBeenCalledOnce()
+    } finally {
+      snapshots.mockRestore()
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('reference-counts prepared leases and rejects retention after disposal', async () => {
     const ctx = await readerContext()
     const meta = header('prepared-leases')
@@ -365,6 +398,76 @@ describe('SessionObservationReader cold path', () => {
 
     expect(counters).toEqual({ stat: 2, open: 1, read: 1 })
     expect(second.events).toBe(first.events)
+    await ctx.fiber.dispose()
+  })
+
+  it('evicts every unpinned observation while leaving pinned leases usable', async () => {
+    const ctx = await readerContext()
+    const a = header('pressure-unpinned')
+    const b = header('pressure-pinned')
+    const store = new Map([
+      [a.id, { header: a, events: [messageEvent(0, 'a')], revision: 'ra' }],
+      [b.id, { header: b, events: [messageEvent(0, 'b')], revision: 'rb' }],
+    ])
+    const counters = { stat: 0, open: 0, read: 0 }
+    ctx.provide('sessionPersistence', stubPersistence(store, counters))
+    const reader = new SessionObservationReader(ctx)
+
+    using pinnedB = await reader.read(b.id, { projectionMode: 'none' })
+    {
+      using observedA = await reader.read(a.id, { projectionMode: 'none' })
+      void observedA
+    }
+    expect(counters.read).toBe(2)
+    expect(reader.evictUnpinned()).toBe(1)
+    using hitB = await reader.read(b.id, { projectionMode: 'none' })
+    expect(hitB.events).toBe(pinnedB.events)
+    expect(counters.read).toBe(2)
+    using rereadA = await reader.read(a.id, { projectionMode: 'none' })
+    expect(counters.read).toBe(3)
+    void hitB
+    void rereadA
+    await ctx.fiber.dispose()
+  })
+
+  it('evicts unpinned cold observations and caches nothing while soft pressure remains', async () => {
+    const ctx = await readerContext()
+    const meta = header('pressure-cache')
+    const store = new Map([[meta.id, { header: meta, events: [messageEvent(0, 'pressure')], revision: 'r1' }]])
+    const counters = { stat: 0, open: 0, read: 0 }
+    ctx.provide('sessionPersistence', stubPersistence(store, counters))
+    const monitor = { snapshot: pressure('normal') }
+    ctx.provide('memoryPressure', monitor as never)
+    await ctx.plugin(TestSessionQueryEngine)
+
+    const first = await ctx.sessionQuery.observeSession(meta.id, { projectionMode: 'none' })
+    first[Symbol.dispose]()
+    expect(counters.read).toBe(1)
+
+    monitor.snapshot = pressure('normal')
+    ctx.emit('memory-pressure/transition', monitor.snapshot)
+    const hit = await ctx.sessionQuery.observeSession(meta.id, { projectionMode: 'none' })
+    hit[Symbol.dispose]()
+    expect(counters.read).toBe(1)
+
+    monitor.snapshot = pressure('soft')
+    ctx.emit('memory-pressure/transition', monitor.snapshot)
+    const reread = await ctx.sessionQuery.observeSession(meta.id, { projectionMode: 'none' })
+    reread[Symbol.dispose]()
+    expect(counters.read).toBe(2)
+
+    const rereadUnderPressure = await ctx.sessionQuery.observeSession(meta.id, { projectionMode: 'none' })
+    rereadUnderPressure[Symbol.dispose]()
+    expect(counters.read).toBe(3)
+
+    monitor.snapshot = pressure('normal')
+    ctx.emit('memory-pressure/transition', monitor.snapshot)
+    const afterClear = await ctx.sessionQuery.observeSession(meta.id, { projectionMode: 'none' })
+    afterClear[Symbol.dispose]()
+    expect(counters.read).toBe(4)
+    const cachedAfterClear = await ctx.sessionQuery.observeSession(meta.id, { projectionMode: 'none' })
+    cachedAfterClear[Symbol.dispose]()
+    expect(counters.read).toBe(4)
     await ctx.fiber.dispose()
   })
 

@@ -22,7 +22,7 @@ import type {
   StreamChunk,
   TokenUsage,
 } from '@deepseek-ai/dsh-llm'
-import { buildForkSeed, type SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { buildForkSeed, type SessionId, type SessionEvent, type SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session as SessionInterface } from '@deepseek-ai/dsh-session'
 import SessionStore, { type Session } from '@deepseek-ai/dsh-session-store'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
@@ -344,6 +344,29 @@ describe('compactNow through the real loop', () => {
     expect(agent.session.deriveMessages()[0]?.role).toBe('system')
     expect(messages[1]).toContain('checkpoint')
     expect(messages.filter(text => text.includes('INJECTED CONTEXT'))).toHaveLength(1)
+  })
+
+  it('releases the exact retired event bodies only after the durability flush', async () => {
+    const harness = await loopHarness()
+    const { agent, compact, log } = harness
+    try {
+      await seedHistory(harness)
+      const release = vi.fn(async (_seqs: readonly SessionSeq[]) => {
+        log.push('release')
+        return false
+      })
+      agent.session.releaseRetiredEvents = release
+
+      const result = await compact.compactNow(agent, SIGNAL)
+
+      expect(result).not.toBeNull()
+      if (result === null) return
+      expect(release).toHaveBeenCalledExactlyOnceWith(result.shadowedSeqs)
+      expect(log.indexOf('flush')).toBeGreaterThanOrEqual(0)
+      expect(log.indexOf('flush')).toBeLessThan(log.indexOf('release'))
+    } finally {
+      await harness.ctx.fiber.dispose()
+    }
   })
 
   it('keeps the marker order when listeners attempt a re-entrant injection', async () => {
@@ -759,9 +782,12 @@ describe('compactNow transaction and failure classification', () => {
     const { ctx, compact } = detachedService()
     const session = await closedConversation(fixtureCtx, 2)
     const agent = fakeAgent(session, () => () => undefined)
+    const release = vi.fn(async (_seqs: readonly SessionSeq[]) => false)
+    session.releaseRetiredEvents = release
     vi.spyOn(ctx.sessions, 'flush').mockRejectedValueOnce(new Error('disk full'))
 
     expect((await rejection(compact.compactNow(agent, SIGNAL))).code).toBe('persistence')
+    expect(release).not.toHaveBeenCalled()
     vi.restoreAllMocks()
     expect(session.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(true)
     const start = session.snapshotEvents().findLast(event => event.type === 'compaction/start')

@@ -40,6 +40,45 @@ describe('Session', () => {
     expect(surface).toBe(session.surface)
   })
 
+  it('shares a data-backed event log without materializing a Session copy', async () => {
+    const ctx = await memoryContext()
+    const id = brandString<SessionId>('shared-session-log')
+    const seed: SessionEvent[] = [
+      { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+    ]
+    const data = await ctx.sessionData.create(id, undefined, { seed })
+    try {
+      const shared = data.eventLog?.()
+      if (shared === undefined) throw new Error('expected shared Session data log')
+      const snapshots = vi.spyOn(data, 'snapshotEvents')
+      const session = Session.fromData(data, { mode: 'create' })
+      expect(snapshots).not.toHaveBeenCalled()
+      expect(data.eventLog?.()).toBe(shared)
+      const appended = session.append('turn/start', { turn: 2 })
+      expect(shared.at(-1)).toBe(appended)
+      expect(data.seq).toBe(session.seq)
+    } finally {
+      await data.close()
+    }
+  })
+
+  it('keeps a replay copy for data without the shared-log hook', async () => {
+    const ctx = await memoryContext()
+    const id = brandString<SessionId>('copied-session-log')
+    const data = await ctx.sessionData.create(id)
+    try {
+      expect(Reflect.defineProperty(data, 'eventLog', { value: undefined, configurable: true })).toBe(true)
+      const snapshots = vi.spyOn(data, 'snapshotEvents')
+      const session = Session.fromData(data, { mode: 'create' })
+      expect(snapshots).toHaveBeenCalledOnce()
+      session.append('turn/start', { turn: 1 })
+      expect(await data.readEvents(SessionLogOffset(0), SessionLogOffset(1))).toHaveLength(1)
+      expect(data.seq).toBe(session.seq)
+    } finally {
+      await data.close()
+    }
+  })
+
   it('derives message history from the event log', async () => {
     const ctx = await memoryContext()
     const session = (await fixtureSession(ctx, brandString<SessionId>('s1')))

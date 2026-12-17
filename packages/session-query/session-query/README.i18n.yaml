@@ -18,8 +18,8 @@
   en: dfc90afac9ef47be
   zh: 0a5aa60a34f24e61
 /deepseek-ai-dsh-session-query/use-this-package/what-you-can-do:
-  en: f0baf912893e2edd
-  zh: b71f2d1df02a8d2a
+  en: 4f3765744d49e2e2
+  zh: ba2ee0368732f243
 /deepseek-ai-dsh-session-query/use-this-package/filters:
   en: 1b95403461947ca1
   zh: cffa21b03df9f0ad
@@ -39,14 +39,17 @@
   en: c3e235ca11691994
   zh: 3d580260514309ce
 /deepseek-ai-dsh-session-query/understand-the-implementation/corpus-resolution:
-  en: 3254f25af5734621
-  zh: 3f8e8e0bbb83095e
+  en: b03bfeaa3f09e9be
+  zh: fcbf11e00e436001
 /deepseek-ai-dsh-session-query/understand-the-implementation/session-list-metadata:
-  en: a46a831dce49d0ba
-  zh: 840d4982f059b41b
+  en: fb1de3d9fffbcf01
+  zh: a3902bf4965df563
 /deepseek-ai-dsh-session-query/understand-the-implementation/observation-cache:
-  en: 85b15c721220e54b
-  zh: 7628c324a5c8edc7
+  en: 267ca679c9fb8786
+  zh: 66b8e08539e68eec
+/deepseek-ai-dsh-session-query/understand-the-implementation/bounded-history-windows:
+  en: dd5d295b778770f3
+  zh: 7835a9f55a1c01fe
 /deepseek-ai-dsh-session-query/understand-the-implementation/reads-and-traces:
   en: bd303504236f6367
   zh: 0c6d3c13f71afddb
@@ -60,8 +63,8 @@
   en: ca75c51c89c2c9b0
   zh: f57cc48a1b5cbfa9
 /deepseek-ai-dsh-session-query/known-limitations-and-deferred-work:
-  en: e70a64614189c09c
-  zh: 88d2a6634385c501
+  en: 23feeaf7db155162
+  zh: fdffc41dd322039d
 /deepseek-ai-dsh-session-query/known-limitations-and-deferred-work/dev-note:
   en: d2f0d68fe29fb750
   zh: 323d21ee73a9e3f6

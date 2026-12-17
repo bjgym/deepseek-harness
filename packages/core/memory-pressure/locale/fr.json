@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Pression mémoire",
+    "description": "Surveille le tas V8 de l'hôte et annonce aux autres services les transitions vers une pression mémoire douce."
+  }
+}

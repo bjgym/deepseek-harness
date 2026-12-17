@@ -7,7 +7,8 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { agentPresetProjectionDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { SessionLogOffset, type SessionId } from '@deepseek-ai/dsh-session'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionStore, { Session, SessionPreparation } from '@deepseek-ai/dsh-session-store'
 import AgentRegistry, { type AgentHandle } from '@deepseek-ai/dsh-agent'
@@ -40,6 +41,10 @@ export type SessionOpenBenchmarkScenario =
   | 'first-history'
   | 'first-history-encoded'
   | 'agent-resume'
+  | 'history-pages'
+  | 'history-complete'
+  | 'surface-release'
+  | 'surface-retain'
 
 /** One post-GC process memory observation. */
 export interface BenchmarkMemorySnapshot {
@@ -70,6 +75,9 @@ export interface SessionOpenWorkerReport {
   readonly cpuUserMs: number
   readonly cpuSystemMs: number
   readonly events: number
+  readonly pages?: number
+  readonly records?: number
+  readonly released?: boolean
   readonly encodedBytes?: number
   readonly beforeGc: BenchmarkMemorySnapshot
   readonly afterGc: BenchmarkMemorySnapshot
@@ -148,6 +156,7 @@ class SessionBenchmarkHost {
   private agentHandle: AgentHandle | undefined
   private historyAbort: AbortController | undefined
   private historyIterator: AsyncIterator<unknown> | undefined
+  private detachSession: (() => void) | undefined
   private retained: unknown
 
   private constructor(
@@ -175,6 +184,8 @@ class SessionBenchmarkHost {
         // First-history ends at snapshot delivery; Agent-resume owns live activation and retention.
         observation[Symbol.dispose]()
       })
+    } else if (scenario === 'history-pages' || scenario === 'history-complete') {
+      new BenchmarkSessionQuery(ctx)
     }
     if (agentScenario) await ctx.plugin(AgentLoop, {})
     return new SessionBenchmarkHost(ctx, scenario, history)
@@ -194,6 +205,9 @@ class SessionBenchmarkHost {
       totalMs,
       ...measured.phases === undefined ? {} : { phases: measured.phases },
       ...measured.encodedBytes === undefined ? {} : { encodedBytes: measured.encodedBytes },
+      ...measured.pages === undefined ? {} : { pages: measured.pages },
+      ...measured.records === undefined ? {} : { records: measured.records },
+      ...measured.released === undefined ? {} : { released: measured.released },
       cpuUserMs: cpu.user / 1_000,
       cpuSystemMs: cpu.system / 1_000,
       events: measured.events,
@@ -207,6 +221,7 @@ class SessionBenchmarkHost {
     this.historyAbort?.abort(new Error('Session opening benchmark complete'))
     await this.historyIterator?.return?.()
     await this.agentHandle?.dispose()
+    this.detachSession?.()
     await this.data?.close()
     this.preparation?.[Symbol.dispose]()
     this.retained = undefined
@@ -217,6 +232,9 @@ class SessionBenchmarkHost {
     readonly events: number
     readonly phases?: SessionOpenWorkerReport['phases']
     readonly encodedBytes?: number
+    readonly pages?: number
+    readonly records?: number
+    readonly released?: boolean
   }> {
     switch (this.scenario) {
       case 'phase-migrate':
@@ -227,6 +245,14 @@ class SessionBenchmarkHost {
         return this.measureFirstHistory()
       case 'agent-resume':
         return this.measureAgentResume()
+      case 'history-pages':
+        return this.measureHistoryPages()
+      case 'history-complete':
+        return this.measureCompleteHistory()
+      case 'surface-release':
+        return this.measureSurfaceRelease(false)
+      case 'surface-retain':
+        return this.measureSurfaceRelease(true)
     }
   }
 
@@ -284,6 +310,89 @@ class SessionBenchmarkHost {
     this.retained = handle
     return { events: handle.agent.session.seq }
   }
+
+  private async measureHistoryPages(): Promise<{
+    readonly events: number
+    readonly pages: number
+    readonly records: number
+  }> {
+    const abort = new AbortController()
+    this.historyAbort = abort
+    const history = new HistoryController(this.ctx)
+    let beforeSeq: number | undefined
+    let pages = 0
+    let records = 0
+    for (;;) {
+      const page = await history.events({
+        address: { kind: 'session', sessionId: brandString<SessionId>(SYNTHETIC_SESSION_ID) },
+        maxMessages: 500,
+        turnWindow: { minMessages: 50, minTurns: 2 },
+        ...beforeSeq === undefined ? {} : { beforeSeq },
+      }, abort.signal)
+      pages += 1
+      records += page.records.length
+      if (!page.hasMore || page.records.length === 0) break
+      const first = page.records[0]
+      if (first === undefined) break
+      beforeSeq = first.event.seq
+    }
+    this.retained = { history, pages, records }
+    return { events: records, pages, records }
+  }
+
+  private async measureCompleteHistory(): Promise<{ readonly events: number }> {
+    const abort = new AbortController()
+    this.historyAbort = abort
+    const observation = await this.ctx.sessionQuery.observeSession(
+      brandString<SessionId>(SYNTHETIC_SESSION_ID),
+      { projectionMode: 'none', signal: abort.signal },
+    )
+    const events = await observation.data.readEvents()
+    this.retained = events
+    observation[Symbol.dispose]()
+    return { events: events.length }
+  }
+
+  private async measureSurfaceRelease(retain: boolean): Promise<{
+    readonly events: number
+    readonly released: boolean
+  }> {
+    const data = await this.ctx.sessionData.open(
+      brandString<SessionId>(SYNTHETIC_SESSION_ID),
+      { mode: 'write' },
+    )
+    this.data = data
+    const session = this.ctx.sessions.prepare(data, { mode: 'restore' })
+    this.detachSession = this.ctx.sessions.enter(session)
+    this.ctx.sessions.announce(session)
+    const surface = [...session.surface.nodes]
+    const head = surface[0]
+    if (head === undefined) throw new Error('surface-release source has no surface messages')
+    const [headEvent] = await session.readEvents(SessionLogOffset(head), SessionLogOffset(head + 1))
+    const retired = headEvent?.type === 'system/message' ? surface.slice(1) : surface
+    const first = retired[0]
+    const last = retired.at(-1)
+    if (first === undefined || last === undefined) {
+      throw new Error('surface-release source has no replaceable surface messages')
+    }
+    const replacement = createUserMessage({
+      content: [{ type: 'text', text: 'surface release benchmark' }],
+      source: { kind: 'user' },
+    })
+    session.append('user/message', replacement, {
+      surfaceOp: { op: 'replace', startSeq: first, endSeq: last },
+      sourceEventSeqs: retired,
+    })
+    if (!await this.ctx.sessions.flush(session)) {
+      throw new Error('surface-release source has no persistence listener')
+    }
+    const released = retain ? false : (await session.releaseRetiredEvents?.(retired)) ?? false
+    if (!retain && !released) {
+      throw new Error('retired surface bodies were not released')
+    }
+    this.retained = { session, data, replacement, retiredCount: retired.length }
+    return { events: session.seq, released }
+  }
 }
 
 assertBuiltBenchmarkRuntime(import.meta.url, {
@@ -297,9 +406,13 @@ const scenarios: readonly SessionOpenBenchmarkScenario[] = [
   'first-history',
   'first-history-encoded',
   'agent-resume',
+  'history-pages',
+  'history-complete',
+  'surface-release',
+  'surface-retain',
 ]
 if (root === undefined || !scenarios.includes(scenarioValue as SessionOpenBenchmarkScenario)) {
-  throw new Error('usage: session-open.worker.js <root> <phase-migrate|phase-steady|first-history|first-history-encoded|agent-resume>')
+  throw new Error('usage: session-open.worker.js <root> <phase-migrate|phase-steady|first-history|first-history-encoded|agent-resume|history-pages|history-complete|surface-release|surface-retain>')
 }
 const scenario = scenarioValue as SessionOpenBenchmarkScenario
 const host = await SessionBenchmarkHost.create(root, scenario)

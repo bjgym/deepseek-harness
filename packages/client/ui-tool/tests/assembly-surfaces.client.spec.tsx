@@ -85,6 +85,9 @@ const LAYOUT_CHILDREN = {
 
 async function bench(nodes: ToolResultNode[]) {
   const runtime = await SlotTestRuntime.create()
+  // These cases assert Chat's detail rows; select it explicitly now that
+  // Summary is the Conversation default View.
+  localStorage.setItem(`dsh.conversation.${SID}`, JSON.stringify({ draft: '', view: 'chat', viewRequest: null }))
   runtime.ctx.provide('fileDrag', { actions: { prepare: async () => ({ start: () => true, release: () => {} }), reportFailure: () => {} }, read: () => undefined } satisfies import('@deepseek-ai/cordis').Context['fileDrag'])
   runtime.remote.provideNamespaces({
     session: {},

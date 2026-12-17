@@ -28,9 +28,12 @@ export interface SessionObservation extends Disposable {
    */
   readonly persistedEventCount?: SessionLogOffsetType
   /**
-   * Immutable contiguous events at {@link cursor}. A live observation
-   * materializes this array on first read, so a consumer that reads only the
-   * header, cursor, or projections never copies the log.
+   * Immutable contiguous events at {@link cursor}. An observation materializes
+   * this array on first read (the stored data's cached snapshot for prepared
+   * observations), so a consumer that reads only the header, cursor,
+   * projections, or explicit ranges never copies the log.
+   * @throws `HarnessError` with code `SESSION_EVENT_UNAVAILABLE` for a live
+   *   observation whose event bodies were released.
    * @deprecated Existing logic may remain unmigrated for now, but new calls are prohibited.
    * Compute Session-derived data through its owning Projection state or read event payloads explicitly with `readEvents()`.
    * See the [Agent Note](../../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md).
@@ -72,8 +75,6 @@ interface PreparedEntry {
   readonly revision: SessionPersistenceRevision
   /** Read-only data opened from the stored log; projection state for this entry is keyed by it. */
   readonly data: ReadonlySessionData
-  /** Immutable balanced log (stored events plus in-memory interrupted-turn closers). */
-  readonly events: readonly SessionEvent[]
   /** Active observation leases; a pinned entry (`refs > 0`) is never evicted. */
   refs: number
 }
@@ -94,10 +95,12 @@ export class SessionObservationReader {
   /**
    * @param ctx - context carrying Session and optional persistence/projection services.
    * @param cacheCapacity - maximum unpinned cold observations retained for reuse.
+   * @param isUnderPressure - current soft-pressure check; true skips caching new observations.
    */
   constructor(
     private readonly ctx: Context,
     private readonly cacheCapacity: number = SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE,
+    private readonly isUnderPressure: () => boolean = () => false,
   ) {}
 
   /**
@@ -148,8 +151,6 @@ export class SessionObservationReader {
           persistenceIdentity: persistence.identity,
           revision: snapshot.revision,
           data,
-          // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-          events: data.snapshotEvents(),
           refs: 0,
         }
         this.store(sessionId, entry)
@@ -232,6 +233,7 @@ export class SessionObservationReader {
 
   /** Insert or replace the entry for one id, then evict past the capacity. */
   private store(sessionId: SessionId, entry: PreparedEntry): void {
+    if (this.isUnderPressure()) return
     // Replacing a stale revision only drops the map's reference; live leases
     // keep the old entry alive through their own references.
     this.cache.delete(sessionId)
@@ -254,6 +256,21 @@ export class SessionObservationReader {
     }
   }
 
+  /**
+   * Drop every unpinned cached observation while retaining entries pinned by
+   * active leases. A later read reloads an evicted Session when it is needed.
+   * @returns the number of cached entries removed.
+   */
+  evictUnpinned(): number {
+    let evicted = 0
+    for (const [id, entry] of this.cache) {
+      if (entry.refs > 0) continue
+      this.cache.delete(id)
+      evicted += 1
+    }
+    return evicted
+  }
+
   /** Build one disposable lease over a cached entry, pinning it until every lease releases. */
   private preparedLease(
     sessionId: SessionId,
@@ -263,14 +280,18 @@ export class SessionObservationReader {
     entry.refs += 1
     const lease = (): SessionObservation => {
       let disposed = false
+      const cursor: SessionSeqCursor = entry.data.seq === 0 ? -1 : SessionSeq(entry.data.seq - 1)
       return {
         source: 'prepared',
         header: entry.data.header,
         inheritedEventCount: entry.data.inheritedEventCount,
         persistedEventCount: entry.persistedEventCount,
         // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-        events: entry.events,
-        cursor: entry.events.at(-1)?.seq ?? -1,
+        get events() {
+          // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
+          return entry.data.snapshotEvents()
+        },
+        cursor,
         revision: entry.revision,
         ...projections === undefined ? {} : { projections },
         data: entry.data,

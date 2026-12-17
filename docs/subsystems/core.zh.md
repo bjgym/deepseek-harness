@@ -2,7 +2,7 @@
 
 [English](core.md) | 中文
 
-**核心**子系统即 [`packages/core`](../../packages/core/README.zh.md)，包含每个组合都会启动的包：事件溯源的会话日志、系统提示词组装、工具注册表、agent（智能体）类型，以及驱动它们的具体循环。本页说明 `agent`/`agent-loop` 这对包所声明的内容：agent 如何被创建与拥有，以及 `Agent` 句柄的投递、取消与拦截约定；本页还说明每个子系统都遵循的两个类型模式。该组的专属页面与目录其余部分见[子系统 README](README.zh.md)。
+**核心**子系统即 [`packages/core`](../../packages/core/README.zh.md)，包含每个组合都会启动的包：事件溯源的会话日志、系统提示词组装、工具注册表、agent（智能体）类型、驱动它们的具体循环，以及宿主内存压力监控器。本页说明 `agent`/`agent-loop` 这对包所声明的内容：agent 如何被创建与拥有，以及 `Agent` 句柄的投递、取消与拦截约定；本页还说明每个子系统都遵循的两个类型模式，以及资源拥有者在 V8 堆压力下用于释放可选工作的[内存压力](../../packages/core/memory-pressure/README.zh.md)服务。该组的专属页面与目录其余部分见[子系统 README](README.zh.md)。
 
 ## 主干逐包速览
 
@@ -830,6 +830,14 @@ Types: [Session](session.zh.md) · [SessionData](session.zh.md)
 
 Source: [`packages/core/agent/src/index.ts`](../../packages/core/agent/src/index.ts)
 
+<a id="ctxmemorypressure--memorypressuremonitor"></a>
+
+### `ctx.memoryPressure` — `MemoryPressureMonitor`
+
+Monitor the Host V8 heap and announce soft pressure transitions. Sampling is Host-only, bounded to one timer plus primitive snapshot values, and carries no Session, message, or model-visible data.
+
+Source: [`packages/core/memory-pressure/src/index.ts`](../../packages/core/memory-pressure/src/index.ts)
+
 <a id="agent-events"></a>
 
 ### `agent/*` events
@@ -1127,4 +1135,29 @@ One session committed a different agent preset to its durable log. Consumers inv
 ```
 
 Source: [`packages/preset/agent-preset-registry/src/types.ts`](../../packages/preset/agent-preset-registry/src/types.ts)
+
+<a id="memory-pressure-events"></a>
+
+### `memory-pressure/*` events
+
+<a id="memory-pressuretransition--emit"></a>
+
+#### `memory-pressure/transition` — emit
+
+Announce one memory-pressure level transition with the sampled state. Consumers shed optional work on `soft` and resume it on `normal`; the current state is also readable through `ctx.memoryPressure.snapshot`.
+
+```ts cordis-catalog
+/**
+ * Announce one memory-pressure level transition with the sampled state.
+ * Consumers shed optional work on `soft` and resume it on `normal`; the
+ * current state is also readable through `ctx.memoryPressure.snapshot`.
+ * @param state - the sampled pressure state at the transition.
+ * @mode emit
+ */
+'memory-pressure/transition'(state: MemoryPressureSnapshot): void
+```
+
+Types: [MemoryPressureSnapshot](../../packages/core/memory-pressure/README.zh.md#use-this-package)
+
+Source: [`packages/core/memory-pressure/src/index.ts`](../../packages/core/memory-pressure/src/index.ts)
 <!-- END GENERATED cordis-surface -->

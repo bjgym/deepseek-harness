@@ -459,13 +459,14 @@ export function validateInheritedCut(
  * the prefix does not count. Session construction applies this rule to a
  * borrowed seed; a restored log keeps its durable marker.
  * @param header - header of the new Session.
- * @param events - seed events, contiguous from seq 0.
+ * @param events - resident seed events, contiguous from seq 0 with empty slots
+ *   for bodies that are no longer in memory.
  * @param inheritedEventCount - inherited cut.
  * @returns true when the marker must be appended at seq `events.length`.
  */
 export function needsInheritedSeedMarker(
   header: SessionHeader,
-  events: readonly SessionEvent[],
+  events: readonly (SessionEvent | undefined)[],
   inheritedEventCount: SessionLogOffset,
 ): boolean {
   return header.isSeeded && !isInheritedSeedMarker(events[inheritedEventCount])

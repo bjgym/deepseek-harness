@@ -88,6 +88,8 @@ A first read or write open decodes the selected JSONL generation through its ver
 
 An active JSONL writer retains ownership until it closes. A SQLite read open waits for that ownership; a competing write open rejects. Cancellation or provider disposal stops the wait. After import, readers can open while the SQLite writer remains active. `stat()` and `list()` observe metadata without importing history.
 
+Inline Sessions also expose the optional bounded history window: `openReadWindow(id)` returns a window pinned to the current committed event count, and `read(offset, length)` decodes only that slice. An active writer is allowed and pins that committed count, excluding events still buffered by the writer. A Session without an inline row or an archived Session returns `undefined`; an archive committed after opening rejects later reads with `SessionReadWindowUnavailableError`, so callers retain their complete-observation fallback.
+
 <a id="archiving-idle-sessions"></a>
 ### Archiving idle Sessions
 

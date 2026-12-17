@@ -4,12 +4,14 @@ import { fixtureRestored, fixtureSession } from './fixtures.ts'
 /** Session-log validation, header construction, and inherited-marker rules shared with Session construction. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createDeveloperMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { ToolSchema } from '@deepseek-ai/dsh-llm'
 import {
   buildSessionHeader, needsInheritedSeedMarker, SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq,
 } from '@deepseek-ai/dsh-session'
 import type { Session as SessionInterface, SessionEvent, SessionHeader, SessionId, SessionMessageProjection } from '@deepseek-ai/dsh-session'
 import { validateSessionLog } from '@deepseek-ai/dsh-session-store'
+import { createStoredSurfaceValidator } from '../src/validation.ts'
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
@@ -151,6 +153,100 @@ describe('validateSessionLog', () => {
     expect(() => { validateSessionLog(header, events, undefined, undefined, [projection]) })
       .toThrow('invalid seed event at index 1: rejected decision')
     await expect(fixtureSession(ctx, id, events, header, undefined, [projection])).rejects.toThrow('invalid seed event at index 1: rejected decision')
+  })
+})
+
+describe('createStoredSurfaceValidator', () => {
+  const user = (seq: number, text: string): SessionEvent<'user/message'> => ({
+    type: 'user/message',
+    seq: SessionSeq(seq),
+    time: seq,
+    data: createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }),
+    surfaceOp: 'append',
+  })
+
+  it('validates cross-event replacement metadata and sequence contiguity', () => {
+    const valid = createStoredSurfaceValidator()
+    expect(() => {
+      valid.validate(user(0, 'source'))
+      valid.validate({
+        ...user(1, 'replacement'),
+        surfaceOp: { op: 'replace', startSeq: SessionSeq(0), endSeq: SessionSeq(0) },
+        sourceEventSeqs: [SessionSeq(0)],
+      })
+    }).not.toThrow()
+
+    const missingSource = createStoredSurfaceValidator()
+    missingSource.validate(user(0, 'source'))
+    expect(() => {
+      missingSource.validate({
+        ...user(1, 'replacement'),
+        surfaceOp: { op: 'replace', startSeq: SessionSeq(0), endSeq: SessionSeq(0) },
+      })
+    }).toThrow('sourceEventSeqs must include every shadowed surface node')
+
+    expect(() => { createStoredSurfaceValidator().validate(user(1, 'gap')) }).toThrow('not contiguous')
+  })
+
+  it('retains request headers for developer references after intervening events', () => {
+    const tool: ToolSchema = { name: 'search', description: 'First', parameters: { type: 'object' } }
+    const header: SessionEvent = {
+      type: 'request/header',
+      seq: SessionSeq(0),
+      time: 0,
+      data: { reason: 'initial', header: { config: { provider: 'test', model: 'test' }, tools: [tool] } },
+    }
+    const developer: SessionEvent = {
+      type: 'developer/message',
+      seq: SessionSeq(2),
+      time: 2,
+      surfaceOp: 'append',
+      data: {
+        turn: 1,
+        step: 1,
+        headerSeq: SessionSeq(0),
+        message: createDeveloperMessage({
+          source: { kind: 'test' },
+          content: [{ type: 'tool-addition', toolName: 'search' }],
+        }),
+      },
+    }
+    const validator = createStoredSurfaceValidator()
+    validator.validate(header)
+    validator.validate(user(1, 'between'))
+    expect(() => { validator.validate(developer) }).not.toThrow()
+
+    const withoutHeader = createStoredSurfaceValidator()
+    withoutHeader.validate(user(0, 'not a header'))
+    expect(() => {
+      withoutHeader.validate({
+        ...developer,
+        seq: SessionSeq(1),
+      })
+    }).toThrow('developer/message headerSeq must reference an earlier request/header')
+  })
+
+  it('interprets message-projection events against retained current-surface events', () => {
+    const seen: Array<SessionEvent | undefined> = []
+    const projection: SessionMessageProjection<'test/session-log-project'> = {
+      type: 'test/session-log-project',
+      project: (_event, context) => {
+        seen.push(context.eventAt(SessionSeq(0)))
+        return new Map()
+      },
+    }
+    const validator = createStoredSurfaceValidator([projection])
+    validator.validate(user(0, 'current'))
+    expect(() => {
+      validator.validate({
+        type: 'test/session-log-project',
+        seq: SessionSeq(1),
+        time: 1,
+        data: { seq: SessionSeq(0) },
+      })
+    }).not.toThrow()
+    expect(seen).toHaveLength(1)
+    expect(seen[0]?.type).toBe('user/message')
   })
 })
 

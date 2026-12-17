@@ -19,6 +19,8 @@ import type { CommandId } from '@deepseek-ai/dsh-commands/types'
 import type {} from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 import { answeredRouteProjectionDefinition } from './answered-route.ts'
 import type { AnsweredRoute } from './answered-route.ts'
+import { compactionEntryProjectionDefinition } from './entry-state.ts'
+import type { CompactionEntryState } from './entry-state.ts'
 import {
   resolveCompactSpec,
   resolveConfig,
@@ -159,17 +161,26 @@ export class BasicCompactionEngine extends CompactionEngine {
   private readonly overflowAgents = new WeakMap<Session, Agent>()
   /** Registered at construction; `summarize()` awaits it, so no read precedes readiness. */
   private readonly answeredRoute: Promise<ProjectionHandle<AnsweredRoute>>
+  /** Registered at construction; lock checks read the projection handle only after it resolves. */
+  private readonly compactionEntry: Promise<ProjectionHandle<CompactionEntryState>>
+  /** Resolved handle captured as soon as registration completes; sync reads require it. */
+  private compactionEntryHandle: ProjectionHandle<CompactionEntryState> | undefined
 
   constructor(ctx: Context, config: BasicCompactionConfig = {}) {
     super(ctx)
     this.config = resolveConfig(config)
     this.answeredRoute = this.ctx.sessionProjections.register(answeredRouteProjectionDefinition)
+    this.compactionEntry = this.ctx.sessionProjections.register(compactionEntryProjectionDefinition)
+    void this.compactionEntry.then(
+      (handle) => { this.compactionEntryHandle = handle },
+      () => { /* [Service.init] and readiness checks surface registration failure. */ },
+    )
     if (this.config.auto) this._registerAutomaticCompaction()
   }
 
-  /** Fail plugin activation when the answered-route projection cannot register. */
+  /** Fail plugin activation when a compaction projection cannot register. */
   protected async [Service.init](): Promise<void> {
-    await this.answeredRoute
+    await Promise.all([this.answeredRoute, this.compactionEntry])
   }
 
   /**
@@ -330,7 +341,7 @@ export class BasicCompactionEngine extends CompactionEngine {
       case 'pressure':
         return this.compactPressure(agent, header, signal, false)
       case 'context-overflow': {
-        this.ctx.get('toolResultPruner')?.pruneSession(agent.session)
+        await this.pruneToolResults(agent)
         const measurement = this.ctx.tokenMeter.measure(agent.session)
         const range = selectCompactableRange(agent.session, measurement, 0)
         if (range === null) return null
@@ -353,9 +364,9 @@ export class BasicCompactionEngine extends CompactionEngine {
     const policy = resolveTargetPolicy(this.config, target)
     const meter = this.ctx.tokenMeter
     let measurement = meter.measure(agent.session, header)
-    const prune = this.ctx.get('toolResultPruner')
     const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
-    assertNoActiveCompaction(agent.session, 'automatic pressure compaction')
+    if (this.compactionEntryHandle === undefined) await this.compactionEntry
+    assertNoActiveCompaction(this.requireCompactionEntry().stateOf(agent.session), 'automatic pressure compaction')
     const targetKey = `${target.provider}/${target.model}`
     if (info.context === undefined) {
       throw new TargetPressureConfigError(
@@ -373,8 +384,8 @@ export class BasicCompactionEngine extends CompactionEngine {
 
     // Once pressure qualifies, land the model-free pass before choosing a
     // summary range, then remeasure through the singleton replay fold.
-    if (prune !== undefined) {
-      prune.pruneSession(agent.session)
+    if (this.ctx.get('toolResultPruner') !== undefined) {
+      await this.pruneToolResults(agent)
       measurement = meter.measure(agent.session, header)
     }
     if (measurement.totalTokens < spec.thresholdTokens) return null
@@ -415,15 +426,31 @@ export class BasicCompactionEngine extends CompactionEngine {
     agent: Agent,
     signal?: AbortSignal,
   ): Promise<CompactionResult> {
-    return compactSurfaceRegion(
+    if (this.compactionEntryHandle === undefined) await this.compactionEntry
+    const sessions = this.ctx.get('sessions')
+    let flush: (() => Promise<void>) | undefined
+    if (sessions !== undefined && sessions.get(agent.session.id) === agent.session) {
+      flush = async () => {
+        await sessions.flush(agent.session)
+      }
+    }
+    const result = await compactSurfaceRegion(
       this.regionDependencies(),
       agent.session,
       start,
       end,
       agent,
-      { owner: 'current-turn', stability: 'whole-surface' },
+      {
+        owner: 'current-turn',
+        stability: 'whole-surface',
+        ...(flush === undefined ? {} : { flush }),
+      },
       signal,
     )
+    if (flush !== undefined) {
+      await this.releaseRetiredBodies(agent.session, result.shadowedSeqs)
+    }
+    return result
   }
 
   /**
@@ -445,13 +472,14 @@ export class BasicCompactionEngine extends CompactionEngine {
         const operationSignal = AbortSignal.any([agentSignal, signal])
         try {
           operationSignal.throwIfAborted()
+          if (this.compactionEntryHandle === undefined) await this.compactionEntry
           const range = selectCompactableRange(
             agent.session,
             this.ctx.tokenMeter.measure(agent.session),
             0,
           )
           if (range === null) return null
-          return await compactSurfaceRegion(
+          const result = await compactSurfaceRegion(
             this.regionDependencies(),
             agent.session,
             range.start,
@@ -467,6 +495,8 @@ export class BasicCompactionEngine extends CompactionEngine {
             },
             operationSignal,
           )
+          await this.releaseRetiredBodies(agent.session, result.shadowedSeqs)
+          return result
         } catch (error: unknown) {
           if (agentSignal.aborted && operationSignal.reason === agentSignal.reason) {
             throw new ManualCompactionError(
@@ -488,10 +518,43 @@ export class BasicCompactionEngine extends CompactionEngine {
     }
   }
 
-  /** Bind the effective token meter and dynamically dispatched summarizer hook. */
+  /**
+   * Prune over-budget tool results, acknowledge their durability, and release
+   * the exact replaced originals from a live Session.
+   * @param agent - live Agent whose Session surface is pruned.
+   */
+  private async pruneToolResults(agent: Agent): Promise<void> {
+    const pruner = this.ctx.get('toolResultPruner')
+    if (pruner === undefined) return
+    const { pruned } = pruner.pruneSession(agent.session)
+    if (pruned.length === 0) return
+    const sessions = this.ctx.get('sessions')
+    if (sessions === undefined || sessions.get(agent.session.id) !== agent.session) return
+    await sessions.flush(agent.session)
+    this.ctx.tokenMeter.measure(agent.session)
+    await this.releaseRetiredBodies(agent.session, pruned.map(entry => entry.originalSeq))
+  }
+
+  /**
+   * Release retired bodies after the caller's durability barrier. A failing
+   * memory reclamation does not change the already-committed compaction result.
+   * @param session - live Session that owns the retired sequences.
+   * @param seqs - exact original surface sequences removed by the replacement.
+   */
+  private async releaseRetiredBodies(session: Session, seqs: readonly SessionSeq[]): Promise<void> {
+    try {
+      await session.releaseRetiredEvents?.(seqs)
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`compaction: failed to release retired event bodies: ${String(error)}`)
+    }
+  }
+
+  /** Bind the effective token meter, compaction entry state, and dynamically dispatched summarizer hook. */
   private regionDependencies(): Parameters<typeof compactSurfaceRegion>[0] {
+    const entry = this.requireCompactionEntry()
     return {
       meter: this.ctx.tokenMeter,
+      entryState: session => entry.stateOf(session),
       summarize: (input, owner, abort) => this.summarize(input, owner, abort),
       recover: (error, agent, sourceEventSeqs, signal) => this.ctx.waterfall('compaction/summary-error', {
         session: agent.session,
@@ -500,6 +563,13 @@ export class BasicCompactionEngine extends CompactionEngine {
         ...signal === undefined ? {} : { signal },
       }, () => false),
     }
+  }
+
+  /** Require the resolved compaction entry projection for a synchronous state read. */
+  private requireCompactionEntry(): ProjectionHandle<CompactionEntryState> {
+    const handle = this.compactionEntryHandle
+    if (handle !== undefined) return handle
+    throw /* plain-error: registration readiness is an internal lifecycle invariant. */ new Error('compaction entry projection is not ready')
   }
 }
 

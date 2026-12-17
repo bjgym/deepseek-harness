@@ -112,6 +112,8 @@ export function detached(data: SessionData): SessionInterface {
 
 `validateSessionLog(header, events?, inheritedEventCount?, eventState?, projections?)` 在不构造 Session 的前提下，以与构造相同的两阶段顺序和相同错误运行全部检查。无 `eventState` 时，它检查在验证前复制的借入 seed；指定 `detached` 或 `shared-frozen` 时，它就地校验并深度冻结接纳的头部，事件不再复制。Session 身份取自 `header.id`，且不会追加内存继承标记。`dsh-session` 的 `checkSessionLog` 运行头部、事件信封、序号与继承切点检查；surface 重放在构造 Session 或 `validateSessionLog` 时独立执行，因此含多处无效点的日志可能报告与逐事件交错检查不同的首个错误。
 
+`ctx.sessions.createStoredSurfaceValidator()` 会使用存储已注册的消息投影，在按递增块提供的完整存储日志上重放 surface 转换，只保留当前 surface 事件体与请求头。它校验 surface 元数据、替换、来源引用、消息投影转换与 developer 请求头引用，不需要完整日志常驻内存。它不执行 `validateSessionLog` 的头部与事件信封检查；存储窗口读取方会校验每个块的记录，并使用该校验器获得跨事件 surface 证明。
+
 <a id="append-and-derive"></a>
 
 ### 追加与派生
@@ -130,7 +132,7 @@ session.deriveMessages()         // the derived model history
 
 ### 读取日志
 
-`session.seq` 无需物化数组即可读取当前日志长度，`session.eventAt(seq)` 按序列号读取单个已接受且深度冻结的事件。`session.snapshotEvents(fromSeq?, toSeqExclusive?)` 会物化半开区间的冻结稳定快照；当前完整快照会缓存到下一次追加。`eventAt()`、`snapshotEvents()` 和 `ownEvents()` 已弃用：现有逻辑可以暂不迁移，但禁止新增生产调用。仓库测试文件可以在限定范围的 lint 豁免下使用这三个读取方法（[策略](../../../docs/defensive-patterns/conversation-and-session.zh.md)）。只需要长度的调用方使用 `seq`。
+`session.seq` 无需物化数组即可读取当前日志长度，`session.eventAt(seq)` 按序列号读取单个已接受且深度冻结的事件。`session.snapshotEvents(fromSeq?, toSeqExclusive?)` 会物化半开区间的冻结稳定快照；当前完整快照会缓存到下一次追加。存储支撑的数据可释放其已存前缀覆盖的事件体；`session.readEvents(fromSeq?, toSeqExclusive?)` 从存储提供这些范围，而同步 `eventAt()` 与 `snapshotEvents()` 会对它们抛出错误码为 `SESSION_EVENT_UNAVAILABLE` 的 `HarnessError`。`session.releaseRetiredEvents(seqs)` 在调用方等待替换的持久化屏障后，释放已不在当前表层上的精确原始事件；它要求数据共享事件日志，并在数据没有存储支撑的释放能力时报告 false。表层替换会丢弃缓存的派生消息，使已退役的事件数据可以被回收。`eventAt()`、`snapshotEvents()` 和 `ownEvents()` 已弃用：现有逻辑可以暂不迁移，但禁止新增生产调用。仓库测试文件可以在限定范围的 lint 豁免下使用这三个读取方法（[策略](../../../docs/defensive-patterns/conversation-and-session.zh.md)）。只需要长度的调用方使用 `seq`。
 
 <a id="write-experimental-plugin-records"></a>
 
@@ -180,7 +182,7 @@ session.deriveMessages()         // the derived model history
 |---|---|
 | [`src/index.ts`](src/index.ts) | 插件入口：`SessionStore` 服务、Session 构造生命周期与 `flush` |
 | [`src/surface.ts`](src/surface.ts) | 有序 surface 投影、替换校验、`foldSurface` |
-| [`src/validation.ts`](src/validation.ts) | `validateSessionLog`：不构造 Session 而执行 Session 构造时的检查 |
+| [`src/validation.ts`](src/validation.ts) | `validateSessionLog`：不构造 Session 而执行 Session 构造时的检查；`ctx.sessions.createStoredSurfaceValidator()` 背后的内部工厂 |
 | [`src/request-header.ts`](src/request-header.ts) | `request/header` 折叠与重建 |
 | [`src/tool-history.ts`](src/tool-history.ts) | 根据请求头与 developer 消息重建的工具定义与更新 |
 | [`src/preparation.ts`](src/preparation.ts) | `SessionPreparation`：对单个未发布 Session 的所有权 |

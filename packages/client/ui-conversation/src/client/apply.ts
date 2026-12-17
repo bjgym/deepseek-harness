@@ -52,7 +52,7 @@ import { installStopShortcut } from './stop-shortcut.ts'
 import { TRAJECTORY_VIEW_ID, resolveActiveView } from './view-selection.ts'
 import { createViewPins } from './view-pins.ts'
 import { en, ja, es, fr, de, ru, pt, NS, zh, type ConversationKey } from './locales.ts'
-import { CONVERSATION_SETTINGS_NAMESPACE, type ConversationSettings } from '../submission-settings.ts'
+import { CONVERSATION_SETTINGS_NAMESPACE, type ConversationSettings } from '../conversation-settings.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
@@ -208,6 +208,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
 
   const viewTabs = (): ViewTab[] => {
     const tabs: ViewTab[] = []
+    const defaultView = config.defaultView.getSnapshot()
     for (const entry of slots.entries('conversation.view')) {
       /* v8 ignore next -- list registration validates id at load. */
       if (entry.options.id === undefined) continue
@@ -215,6 +216,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
       tabs.push({
         id: entry.options.id,
         label: resolveSlotLabel(entry.options.label) ?? entry.options.id,
+        ...(entry.options.id === defaultView ? { fallback: true } : {}),
       })
     }
     return tabs
@@ -247,6 +249,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
       && current.every((tab, index) => {
         const candidate = next.at(index)
         return candidate !== undefined && tab.id === candidate.id && tab.label === candidate.label
+          && tab.fallback === candidate.fallback
       })
     if (!unchanged) conversationViews.set(next)
     for (const binding of bindings) restoreView(binding.sessionId)
@@ -255,7 +258,9 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     const disposeViews = slots.subscribe('conversation.view', refreshViews)
     const disposeLocale = ctx.locale.subscribe(refreshViews)
     const disposeDeveloperTools = ctx.configForms.developerTools.enabled.subscribe(refreshViews)
+    const disposeDefaultView = config.defaultView.subscribe(refreshViews)
     return () => {
+      disposeDefaultView()
       disposeDeveloperTools()
       disposeLocale()
       disposeViews()

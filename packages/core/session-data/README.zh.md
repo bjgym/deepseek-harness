@@ -39,13 +39,13 @@ import type { ReadonlySessionData, SessionData, SessionStateDefinition } from '@
 
 ### 只读数据与可写数据
 
-`ReadonlySessionData` 暴露 `header`、`inheritedEventCount`、`seq`、`isEmpty`、可选的 `persistedEventCount`、`readEvents(from?, to?)`、`eventAt(seq)`、`snapshotEvents(from?, to?)`、`getState(key)`、`getStates(keys?)` 与 `fork(childId, options)`。`eventAt` 与 `snapshotEvents` 是同步过渡读法，新代码使用 `readEvents`。`SessionData` 增加 `append(events)`、`flush()`、`close()` 与 `readonlyView()`，并持有写句柄直到 `close()`；只读实例以 `HarnessError` 错误码 `SESSION_DATA_READONLY` 拒绝 `append`。可写实例从 `readonlyView()` 返回一个缓存的转发只读视图，只读实例返回自身，数据关闭后视图仍可读取；经模块增强的 `Session.readonlyView()` 返回同一个视图。
+`ReadonlySessionData` 暴露 `header`、`inheritedEventCount`、`seq`、`isEmpty`、`allEventsResident`（缺省表示所有事件体都在内存中）、可选的 `persistedEventCount`、`readEvents(from?, to?)`、`eventAt(seq)`、`snapshotEvents(from?, to?)`、`getState(key)`、`getStates(keys?)` 与 `fork(childId, options)`。`eventAt` 与 `snapshotEvents` 是同步过渡读法，新代码使用 `readEvents`。存储支撑的 provider 可以在已存前缀覆盖的事件体上释放内存占用；之后 `eventAt` 与 `snapshotEvents` 会对这些事件抛出 `SESSION_EVENT_UNAVAILABLE`，`readEvents` 则从存储读取它们；只要有事件体被释放，`allEventsResident` 就为 false。`SessionData` 增加 `append(events)`、`flush()`、`close()`、`readonlyView()`、可选的 `releaseEvents(seqs)` 能力，以及可选 `eventLog()` hook：返回可供 Session surface 共享而不必复制的实时后备数组。`releaseEvents` 实现只在调用方确认当前 surface 与在途工作不再引用这些事件体、且已存前缀覆盖它们后释放；前缀或有限读取器不可用时返回 false 且不释放。`eventLog()` 实现必须返回 `append` 增长的那份存储，以 `undefined` 条目表示已释放的事件体，调用方不得修改它。`SessionData` 持有写句柄直到 `close()`；只读实例以 `HarnessError` 错误码 `SESSION_DATA_READONLY` 拒绝 `append`。可写实例从 `readonlyView()` 返回一个缓存的转发只读视图，只读实例返回自身，数据关闭后视图仍可读取；经模块增强的 `Session.readonlyView()` 返回同一个视图。
 
 <a id="register-and-read-state"></a>
 
 ### 注册并读取状态
 
-`SessionStateDefinition` 由一个 key、空日志的状态与一个纯转移函数组成。`ctx.sessionData.register(registration)` 把它安装到调用方上下文的 fiber 上，返回该注册的 effect disposer，它同时可 await 得到 `SessionStateHandle`（`stateOf(subject)`、`readerFor(subject)`、`dispose()`）；`SessionStateRegistration` 可以附带 `stateVersion` 与 `stateSchema`，即投影缓存存储、读打开时恢复的持久形态；两者必须同时给出，且 `stateVersion` 须为非负整数，否则 `register` 同步抛错。服务持有 State Map：每个已注册 key 在每个数据视图上一个 cell，由前置的 `session/event` 监听与读取推进。`data.getState(key)` 返回日志末尾处的 `{ value, meta, error? }`；`getStates(keys?)` 把多个 key 作为一份带 `asOfSeq` 的 `SessionStateSnapshot` 读出。`meta` 携带 `seq`、`stateVersion`、`registered` 与 `error`：转移函数抛错时，该 key 在这份数据上停在已接受的前缀，把抛出的值报告为 `error`，不再折叠，其它 key 照常推进。共享同一 key 的注册方共享第一个定义；最后一次释放后，该代的 cell 仍以 `registered: false` 可读，直到该 key 再次从 `init` 注册。
+`SessionStateDefinition` 由一个 key、空日志的状态与一个纯转移函数组成。`ctx.sessionData.register(registration)` 把它安装到调用方上下文的 fiber 上，返回该注册的 effect disposer，它同时可 await 得到 `SessionStateHandle`（`stateOf(subject)`、`readerFor(subject)`、`dispose()`）；`SessionStateRegistration` 可以附带 `stateVersion` 与 `stateSchema`，即投影缓存存储、读打开时恢复的持久形态；两者必须同时给出，且 `stateVersion` 须为非负整数，否则 `register` 同步抛错。服务持有 State Map：每个已注册 key 在每个数据视图上一个 cell，由前置的 `session/event` 监听与读取推进。`data.getState(key)` 返回日志末尾处的 `{ value, meta, error? }`；`getStates(keys?)` 把多个 key 作为一份带 `asOfSeq` 的 `SessionStateSnapshot` 读出。`meta` 携带 `seq`、`stateVersion`、`registered` 与 `error`：转移函数抛错时，该 key 在这份数据上停在已接受的前缀，把抛出的值报告为 `error`，不再折叠，其它 key 照常推进。需要已释放事件体的缺失或落后 cell 会报告 `SESSION_STATE_HISTORY_UNAVAILABLE`，不会只把常驻前缀当作完整日志折叠。共享同一 key 的注册方共享第一个定义；最后一次释放后，该代的 cell 仍以 `registered: false` 可读，直到该 key 再次从 `init` 注册。
 
 ```ts
 import type { Context } from '@deepseek-ai/cordis'
@@ -70,7 +70,7 @@ const entry = session.readonlyView().getState('turnCount')
 
 ### fork 子数据
 
-`fork(childId, { at, meta? })` 通过数据所在上下文的 `sessionData` 服务创建可写子数据。子日志继承事件 `[0..at]`，标记继承切点，并用 fork 结果关闭在 `at` 处仍未关闭的一轮；后端在创建时收到完整的子日志。子 header 默认继承源 `cwd`，由 `meta.cwd` 覆盖；其他 header 字段只来自 `meta`。对只读数据，当 `persistedEventCount` 小于 `at + 1` 时，共享的父前缀止于 `persistedEventCount`。把子数据交给 `ctx.agents.createFromData(child, { mode: 'create', ... })`。
+`fork(childId, { at, meta? })` 通过数据所在上下文的 `sessionData` 服务创建可写子数据。子日志继承事件 `[0..at]`，标记继承切点，并用 fork 结果关闭在 `at` 处仍未关闭的一轮；后端在创建时收到完整的子日志。子 header 默认继承源 `cwd`，由 `meta.cwd` 覆盖；其他 header 字段只来自 `meta`。对只读数据，当 `persistedEventCount` 小于 `at + 1` 时，共享的父前缀止于 `persistedEventCount`。`buildForkCreation(source, childId, options, events?)` 接受已经读取到 fork 点的前缀；存储支撑的 provider 使用它恢复已被释放的事件体。把子数据交给 `ctx.agents.createFromData(child, { mode: 'create', ... })`。
 
 ### 错误
 
@@ -79,6 +79,8 @@ const entry = session.readonlyView().getState('turnCount')
 | `SESSION_DATA_CORRUPT` | 读取打开时发现已存储日志未通过 Session 校验；`cause` 携带校验错误 |
 | `SESSION_DATA_READONLY` | 对只读数据调用 `append` |
 | `SESSION_DATA_SERVICE_UNAVAILABLE` | 在已随插件过期的 `sessionData` 服务实例上调用 `create` 或 `open`，或核心数组数据拒绝它未实现的 `fork` |
+| `SESSION_EVENT_UNAVAILABLE` | 同步 `eventAt` 或 `snapshotEvents` 读取选中的事件体已从内存释放 |
+| `SESSION_STATE_HISTORY_UNAVAILABLE` | 状态 cell 需要已释放的事件体，不能把常驻前缀当作完整日志折叠 |
 
 已存储 Session 不存在或没有挂载持久化后端时，provider 原样传出 `dsh-session-persistence` 的 `SessionPersistenceNotFoundError`。在数据中不存在的事件处 fork 会从 `dsh-session` 抛出错误码为 `INVALID_BOUNDARY` 的 `SessionForkError`。
 
@@ -100,7 +102,7 @@ const entry = session.readonlyView().getState('turnCount')
 | [`src/augment.ts`](src/augment.ts) | 为 `SessionStore` 增加 `prepare` 的模块增强 |
 | [`src/augment-session.ts`](src/augment-session.ts) | 为 `Session` 增加 `readonlyView` 的模块增强 |
 
-`ReadonlyArraySessionData` 承载全部数组行为；仅凭 `writable` 标志就把它与 `SessionData` 的数组实现 `ArraySessionData` 区分开。其构造函数接收数据在整个生命周期内绑定的 `sessionData` 服务，即创建它的那个服务；扩展该类的 provider 通过受保护的 `service` getter 取得它，之后挂载的服务永远不会接管这份数据。`SessionDataService` 实例随其插件卸载或 restart 而过期：`SessionDataService.create` 与 provider 的 `open` 先调用受保护的 `assertLive(id)`，实例过期后它在触及存储之前就以 `SESSION_DATA_SERVICE_UNAVAILABLE` 拒绝，因此过期实例不会写入任何存储，写入存储之后也不再有可能失败的步骤。服务支撑的数据的 `fork` 经绑定服务的 `create` 进入，因此子数据绑定同一个服务；服务过期后则被拒绝。`getState` 与 `getStates` 转发给绑定的服务，其 `SessionStateRegistry` 以数据的只读视图为键保存每个 cell，并在读取时把它推进到日志末尾。`Session` 的数据在类本身已持有的 surface 日志之外保留自己的事件数组；每次追加同时提交到两者。`buildForkCreation` 计算带种子的子会话头部、`buildForkSeed` 日志与父来源边界，provider 的 `fork` 把它们交给 `create`。
+`ReadonlyArraySessionData` 承载全部数组行为；仅凭 `writable` 标志就把它与 `SessionData` 的数组实现 `ArraySessionData` 区分开。其构造函数接收数据在整个生命周期内绑定的 `sessionData` 服务，即创建它的那个服务；扩展该类的 provider 通过受保护的 `service` getter 取得它，之后挂载的服务永远不会接管这份数据。`SessionDataService` 实例随其插件卸载或 restart 而过期：`SessionDataService.create` 与 provider 的 `open` 先调用受保护的 `assertLive(id)`，实例过期后它在触及存储之前就以 `SESSION_DATA_SERVICE_UNAVAILABLE` 拒绝，因此过期实例不会写入任何存储，写入存储之后也不再有可能失败的步骤。服务支撑的数据的 `fork` 经绑定服务的 `create` 进入，因此子数据绑定同一个服务；服务过期后则被拒绝。`getState` 与 `getStates` 转发给绑定的服务，其 `SessionStateRegistry` 以数据的只读视图为键保存每个 cell，并在读取时把它推进到日志末尾。数组数据实现 `eventLog()`，因此在其上构造的 `Session` 共享该数组用于 surface 校验，不再保留第二份事件数组；未提供该 hook 的 provider 保留复制的 surface 日志。数组数据自身不会释放事件体；存储支撑的 provider 可通过自己的有限读取窗口实现 `releaseEvents`。`buildForkCreation` 计算带种子的子会话头部、`buildForkSeed` 日志与父来源边界，provider 的 `fork` 把它们交给 `create`。
 
 </details>
 
@@ -122,6 +124,7 @@ const entry = session.readonlyView().getState('turnCount')
 - **一个 cell 属于一个数据视图。** 基于同一日志的新数据对象会从 `init` 重新开始；Session、其数据与数据的只读视图对每个 key 共享同一个 cell。
 - **返回的状态未冻结。** `getState` 与 handle 读取按引用返回状态，冻结留给将状态暴露出去的读取方；`Session.requestHeader()` 与 `Session.requestContext()` 会深度冻结每个新状态。深度冻结每个中间状态的开销超过大多数定义所需。
 - **数组数据不能 fork，也不能打开存储。** 对数组数据调用 `fork` 以 `SESSION_DATA_SERVICE_UNAVAILABLE` 拒绝，因为该类不经服务创建子数据；打开已存储数据是 provider 的职责。
+- **已释放历史不会同步补全状态。** 释放之后注册的投影或落后的 cell 会报告 `SESSION_STATE_HISTORY_UNAVAILABLE`；它必须从已存储范围读取或 checkpoint 恢复，不能折叠常驻窗口。
 
 <a id="dev-note"></a>
 ## 开发备注

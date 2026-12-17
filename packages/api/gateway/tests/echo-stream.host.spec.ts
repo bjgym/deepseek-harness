@@ -8,6 +8,7 @@ import { Remote, TypertRemoteService, type RemoteStream } from '@deepseek-ai/dsh
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import TypertGatewayService from '@deepseek-ai/dsh-api-gateway'
 import RemoteAccessService from '@deepseek-ai/dsh-api-remote-access'
+import type { MemoryPressureSnapshot } from '@deepseek-ai/dsh-memory-pressure'
 import { browserCookie, provideBrowserCredentials } from './browser-credentials.ts'
 import { ownerPeer } from './peer.ts'
 
@@ -66,9 +67,59 @@ describe('the echo stream on each carrier', () => {
     socket.close()
     await once(socket, 'close')
   })
+
+  it('pauses WebSocket stream replies while Host memory pressure is soft', async () => {
+    const ctx = await setup(true, 'normal')
+    await new Promise<void>((resolve) => { setImmediate(resolve) })
+    const socket = new WebSocket(`ws://127.0.0.1:${String(ctx.webServer.port)}/api/remote.mux`, {
+      headers: { cookie: await browserCookie(ctx) },
+    })
+    await once(socket, 'open')
+    const frames: unknown[] = []
+    socket.on('message', (data) => { frames.push(JSON.parse(rawText(data))) })
+    try {
+      socket.send(JSON.stringify({ type: 'open', streamId: 'echo', endpoint: 'echo/echo', payload: { args: { prefix: '> ' } } }))
+      socket.send(JSON.stringify({ type: 'item', streamId: 'echo', value: 'a' }))
+      await vi.waitFor(() => {
+        expect(frames).toEqual([{ type: 'item', streamId: 'echo', value: '> a' }])
+      })
+
+      ctx.emit('memory-pressure/transition', pressure('soft'))
+      socket.send(JSON.stringify({ type: 'item', streamId: 'echo', value: 'b' }))
+      await new Promise<void>((resolve) => { setTimeout(resolve, 50) })
+      expect(frames).toEqual([{ type: 'item', streamId: 'echo', value: '> a' }])
+
+      ctx.emit('memory-pressure/transition', pressure('normal'))
+      await vi.waitFor(() => {
+        expect(frames).toEqual([
+          { type: 'item', streamId: 'echo', value: '> a' },
+          { type: 'item', streamId: 'echo', value: '> b' },
+        ])
+      })
+      socket.send(JSON.stringify({ type: 'end', streamId: 'echo' }))
+      await vi.waitFor(() => {
+        expect(frames).toContainEqual({ type: 'end', streamId: 'echo' })
+      })
+    } finally {
+      socket.close()
+      await once(socket, 'close')
+    }
+  })
 })
 
-async function setup(transport: boolean): Promise<Context> {
+function pressure(level: MemoryPressureSnapshot['level']): MemoryPressureSnapshot {
+  return {
+    level,
+    heapUsedBytes: 800,
+    heapLimitBytes: 1000,
+    sampledAt: 1,
+    samples: 1,
+    softTransitions: level === 'soft' ? 1 : 0,
+    resumedTransitions: level === 'normal' ? 1 : 0,
+  }
+}
+
+async function setup(transport: boolean, pressureLevel?: MemoryPressureSnapshot['level']): Promise<Context> {
   const ctx = new Context()
   roots.push(ctx)
   if (transport) {
@@ -77,6 +128,9 @@ async function setup(transport: boolean): Promise<Context> {
   }
   await ctx.plugin(TypertRegistry)
   await ctx.plugin(RemoteAccessService)
+  if (pressureLevel !== undefined) {
+    ctx.provide('memoryPressure', { snapshot: pressure(pressureLevel) } as never)
+  }
   await ctx.plugin(TypertGatewayService, {})
   if (transport) await ctx.plugin({ inject: [...connectionInject], apply: applyConnection })
   await ctx.plugin(EchoService)

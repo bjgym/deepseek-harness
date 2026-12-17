@@ -77,6 +77,22 @@ export class SessionHandleClosedError extends Error {
 }
 
 /**
+ * A pinned bounded read window can no longer be served by the stored
+ * representation. The handle remains valid for reopening; callers may fall
+ * back to a complete observation.
+ */
+export class SessionReadWindowUnavailableError extends /* plain-error: persistence errors are class-identified. */ Error {
+  /**
+   * @param sessionId - Session whose window became unavailable.
+   * @param reason - stable explanation of the representation change.
+   */
+  constructor(readonly sessionId: SessionId, readonly reason: string) {
+    super(`session "${sessionId}": bounded read unavailable: ${reason}`)
+    this.name = 'SessionReadWindowUnavailableError'
+  }
+}
+
+/**
  * A backend-resolved, per-Session local artifact path used by observational
  * snapshots and refusal diagnostics. It names a backend target for the Session
  * and does not authorize reads; log access still goes through a session

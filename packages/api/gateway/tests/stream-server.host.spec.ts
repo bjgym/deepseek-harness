@@ -9,6 +9,7 @@ import {
   type RemoteStreamFailureMapper,
   type RemoteStreamOpener,
 } from '../src/stream-server.ts'
+import { StreamPressureGateController, type StreamPressureGate } from '../src/pressure.ts'
 
 interface RunningMux {
   readonly http: Server
@@ -511,33 +512,6 @@ describe('Remote stream mux server downlink order', () => {
     await once(client, 'close')
   })
 
-  it('fails only the stream whose item exceeds the encoded frame ceiling', async () => {
-    const entry = await startMux(async endpoint => (async function *() {
-      yield endpoint === 'fixture/big' ? 'x'.repeat(2_048) : 'ok'
-    })(), 2_000, 262_144, true, undefined, 1_048_576, 1_024)
-    const client = await connect(entry.url)
-    const frames = collectFrames(client)
-    client.send(openFrame('big', 'fixture/big'))
-    client.send(openFrame('small', 'fixture/small'))
-    await vi.waitFor(() => {
-      expect(frames).toEqual(expect.arrayContaining([
-        {
-          type: 'error',
-          streamId: 'big',
-          error: {
-            code: 'gateway/downlink-overflow',
-            message: 'api gateway: Remote stream item exceeds 1024 encoded bytes',
-            details: { endpoint: 'fixture/big' },
-          },
-        },
-        { type: 'item', streamId: 'small', value: 'ok' },
-      ]))
-    })
-    expect(client.readyState).toBe(WebSocket.OPEN)
-    client.close()
-    await once(client, 'close')
-  })
-
   it('pauses every stream while the connection backlog exceeds its bound and resumes when it drains', async () => {
     const source = pushSource()
     const pulled: string[] = []
@@ -594,6 +568,37 @@ describe('Remote stream mux server downlink order', () => {
     await vi.waitFor(() => { expect(pullsB).toBe(1) })
     releaseB.resolve(undefined)
     await vi.waitFor(() => { expect(frames).toEqual(expect.arrayContaining([{ type: 'item', streamId: 'b', value: 'b1' }])) })
+    client.close()
+    await once(client, 'close')
+  })
+
+  it('pauses every stream source while the Host pressure gate is closed', async () => {
+    const source = pushSource()
+    const gate = new StreamPressureGateController(true)
+    const opened = Promise.withResolvers<undefined>()
+    const pulled: string[] = []
+    const entry = await startMux(async (_endpoint, _payload, _uplink, _peer, control) => {
+      opened.resolve(undefined)
+      return (async function*() {
+        for await (const value of source.source(control.signal)) {
+          pulled.push(value)
+          yield value
+        }
+      })()
+    }, 2_000, 262_144, true, undefined, 1_048_576, gate)
+    const client = await connect(entry.url)
+    const frames = collectFrames(client)
+    client.send(openFrame('pressure'))
+    await opened.promise
+    await new Promise<void>((resolve) => { setImmediate(resolve) })
+    source.push('x1')
+    source.push('x2')
+    await new Promise<void>((resolve) => { setImmediate(resolve) })
+    expect(pulled).toEqual([])
+    expect(frames).toEqual([])
+
+    gate.resume()
+    await vi.waitFor(() => { expect(frames.map(frame => frame.value)).toEqual(['x1', 'x2']) })
     client.close()
     await once(client, 'close')
   })
@@ -916,15 +921,15 @@ async function startMux(
   compression = true,
   peer?: PeerScope,
   streamOutboxBytes = 1_048_576,
-  streamFrameBytes = 16_777_216,
+  pressure?: StreamPressureGate,
 ): Promise<RunningMux> {
   const admitted = peer ?? await fixturePeer()
   const mux = new RemoteStreamMuxServer(open, mapFailure, {
     heartbeatIntervalMs,
     streamInboxBytes,
-    streamFrameBytes,
     streamOutboxBytes,
     compression,
+    ...pressure === undefined ? {} : { pressure },
   })
   const http = createServer()
   http.on('upgrade', (request, socket, head) => { mux.handleUpgrade(request, socket, head, admitted) })

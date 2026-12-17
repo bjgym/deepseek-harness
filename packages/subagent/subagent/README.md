@@ -149,7 +149,7 @@ Successful local creation appends a `subagent/catalog` fact to the parent Sessio
 <a id="restoring-child-composition"></a>
 ### Restoring child composition
 
-Cold resume mounts the target's saved preset from its `agentPreset` projection or creation header without reading its creator's current composition. A missing or broken saved preset rejects restoration. The original subagent provider need not remain registered.
+Cold resume mounts the target's saved preset from its `agentPreset` projection or creation header without reading its creator's current composition. A missing or broken saved preset rejects restoration. The original subagent provider need not remain registered. Cold restoration reads the child's committed events through the observation data's storage-backed range read, so released event bodies need not remain resident.
 
 Targets without a saved preset use host composition. Historical descriptors that saved a persona or tool restriction reapply it after preset composition. Persisted permission policies replay from the target's own log. Restoration uses the currently registered preset definition, without preserving an earlier revision across restarts.
 

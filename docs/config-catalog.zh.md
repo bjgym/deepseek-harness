@@ -234,8 +234,6 @@ export interface Config {
   readonly websocketHeartbeatIntervalMs?: number
   /** Buffered uplink frame bytes one logical stream may hold before it fails with `gateway/uplink-overflow`. @default 262144 */
   readonly streamInboxBytes?: number
-  /** Largest encoded downlink frame one logical stream may send before it fails with `gateway/downlink-overflow`. @default 16777216 */
-  readonly streamFrameBytes?: number
   /**
    * Encoded downlink bytes one WebSocket connection may have queued and unwritten before every logical stream on it
    * pauses reading its source. Items leave in the order their streams produced them. @default 1048576
@@ -3631,6 +3629,26 @@ export interface McpManagedServerEntry {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-mcp-manager -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-memory-pressure -->
+<a id="deepseek-aidsh-memory-pressure"></a>
+
+## `@deepseek-ai/dsh-memory-pressure`
+
+- `source`: [`packages/core/memory-pressure/src/index.ts`](../packages/core/memory-pressure/src/index.ts)
+
+```ts config-catalog
+/** Deployment-selected sampling cadence and hysteresis bounds. */
+export interface Config {
+  /** Milliseconds between heap samples. @default 1000 */
+  readonly sampleIntervalMs?: number
+  /** Heap-used ratio at or above which the monitor enters soft pressure. @default 0.8 */
+  readonly softHeapRatio?: number
+  /** Heap-used ratio at or below which soft pressure clears. @default 0.7 */
+  readonly resumeHeapRatio?: number
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-memory-pressure -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-message-feedback -->
 <a id="deepseek-aidsh-message-feedback"></a>
 
@@ -5997,7 +6015,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-tool-skill`
 
-- `inject`: `agents` · `tools` · `skills` · `workingDirectory`
+- `inject`: `agents` · `tools` · `skills` · `workingDirectory` · `sessionProjections`
 - `source`: [`packages/skill/tool-skill/src/index.ts`](../packages/skill/tool-skill/src/index.ts)
 
 ```ts config-catalog

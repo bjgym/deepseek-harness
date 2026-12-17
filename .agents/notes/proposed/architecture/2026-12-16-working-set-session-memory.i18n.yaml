@@ -1,0 +1,31 @@
+# Bilingual-pair consistency record for 2026-12-16-working-set-session-memory.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/proposed/architecture/2026-12-16-working-set-session-memory.md
+/agent-note-working-set-session-memory-for-durable-history:
+  en: b59fa43eb8ca6e45
+  zh: ec5c0c71a21963a6
+/agent-note-working-set-session-memory-for-durable-history/problem:
+  en: bb7654afa6f266f1
+  zh: 844f6ece8980cf38
+/agent-note-working-set-session-memory-for-durable-history/proposal:
+  en: 310a32a298fa9d4a
+  zh: a87223f974472e89
+/agent-note-working-set-session-memory-for-durable-history/required-foundations:
+  en: fb8601a2f2a5a58d
+  zh: 0c10f8f0347c02b8
+/agent-note-working-set-session-memory-for-durable-history/migration-order:
+  en: b4bb00e563edd6a2
+  zh: 521267f13e41cfc6
+/agent-note-working-set-session-memory-for-durable-history/alternatives-considered:
+  en: 6e832e5977c7e81a
+  zh: 390fe2e6eb2b8110
+/agent-note-working-set-session-memory-for-durable-history/acceptance-criteria:
+  en: 6c7df9d5d37decfc
+  zh: 71a4ceeb5e1299a0
+/agent-note-working-set-session-memory-for-durable-history/risks:
+  en: 40e0c64d0a4fcd1a
+  zh: 53a77d06768d2de3
+/agent-note-working-set-session-memory-for-durable-history/related:
+  en: 644d7da52077d139
+  zh: b0ef484b87bdf9c3

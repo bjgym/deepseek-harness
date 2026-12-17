@@ -13,6 +13,7 @@ import type { Scoped } from '@deepseek-ai/dsh-scope'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import type { Message, ToolHistory } from '@deepseek-ai/dsh-llm'
 import {
+  MESSAGE_PROJECTION_EVENT_TYPES,
   needsInheritedSeedMarker,
   SessionLogOffset,
   SessionSeq,
@@ -33,17 +34,18 @@ import type {
   SessionId,
   SessionMessageProjection,
   SessionSurface,
+  StoredSurfaceValidator,
   SurfaceEventType,
   SurfaceIntent,
 } from '@deepseek-ai/dsh-session'
 import type { Session as SessionInterface, SessionStore as SessionStoreInterface } from '@deepseek-ai/dsh-session'
-import { SESSION_STATE_UNREGISTERED } from '@deepseek-ai/dsh-session-data'
+import { SESSION_EVENT_UNAVAILABLE, SESSION_STATE_UNREGISTERED } from '@deepseek-ai/dsh-session-data'
 import type { ReadonlySessionData, SessionData } from '@deepseek-ai/dsh-session-data'
 import { SurfaceManager } from './surface.ts'
 import { requestContextStateDefinition, requestHeaderStateDefinition } from './request-header.ts'
 import { snapshotToolHistory, toolHistoryStateDefinition } from './tool-history.ts'
 import type { ToolHistoryState } from './tool-history.ts'
-import { replaySurfaceEvents } from './validation.ts'
+import { createStoredSurfaceValidator, replaySurfaceEvents } from './validation.ts'
 
 export { SessionPreparation } from './preparation.ts'
 export type { SessionPreparationOptions } from './preparation.ts'
@@ -175,6 +177,12 @@ export function pluginRecordOf(event: SessionEvent): PluginRecord | undefined {
   return { type, seq: event.seq, time: event.time, data: event.data }
 }
 
+/** Whether committing this event can retire messages derived from replaced surface content. */
+function invalidatesDerivedMessages(event: SessionEvent): boolean {
+  return (event.surfaceOp !== undefined && event.surfaceOp !== 'append')
+    || MESSAGE_PROJECTION_EVENT_TYPES.has(event.type)
+}
+
 /** Copy live append inputs before sequence assignment. */
 function snapshotAppend(
   type: SessionEventType,
@@ -211,10 +219,13 @@ function createAppendEvent(snapshot: ReturnType<typeof snapshotAppend>, seq: Ses
 export class Session implements SessionInterface {
   /**
    * Surface-accepted references to the data's events, read by the surface and
-   * the incremental folds. Transitional: it holds the same event objects as the
-   * data's log, and every append pushes to both.
+   * the incremental folds. It shares the data's live event array when the
+   * provider exposes that array; otherwise it is this Session's replay copy.
+   * A released event body leaves an empty slot in the shared array.
    */
-  private log: SessionEvent[] = []
+  private readonly log: readonly (SessionEvent | undefined)[]
+  /** The Session-owned replay copy, present only when `log` is not shared with the data. */
+  private readonly ownLog: SessionEvent[] | undefined
   /** The data this Session was constructed from; every append and event read goes through it. */
   private readonly data: SessionData
   private batchPublication: SessionEvent | undefined
@@ -246,6 +257,8 @@ export class Session implements SessionInterface {
    * @param options.projections - pure interpreters for plugin-owned message changes.
    * @returns a detached session.
    * @throws when an event fails surface replay or requires a missing message interpreter.
+   * @throws `HarnessError` with code `SESSION_EVENT_UNAVAILABLE` when surface
+   *   replay needs an event body the supplied log no longer retains.
    */
   static fromData(
     data: SessionData,
@@ -260,9 +273,20 @@ export class Session implements SessionInterface {
     projections: readonly SessionMessageProjection[] = [],
   ) {
     this.data = data
-    this.surfaceManager = new SurfaceManager(this.log, SessionLogOffset(0), projections)
-    // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-    replaySurfaceEvents(data.snapshotEvents(), this.log, this.surfaceManager)
+    const sharedLog = data.eventLog?.()
+    if (sharedLog !== undefined) {
+      this.log = sharedLog
+      this.ownLog = undefined
+      this.surfaceManager = new SurfaceManager(sharedLog, SessionLogOffset(0), projections)
+      this.surfaceManager.assertComplete()
+    } else {
+      const log: SessionEvent[] = []
+      this.log = log
+      this.ownLog = log
+      this.surfaceManager = new SurfaceManager(log, SessionLogOffset(0), projections)
+      // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
+      replaySurfaceEvents(data.snapshotEvents(), log, this.surfaceManager)
+    }
     this.firstLiveSeq = SessionLogOffset(this.log.length)
     this.header = data.header
     const inheritedEventCount = data.inheritedEventCount
@@ -287,6 +311,8 @@ export class Session implements SessionInterface {
    * See the [Agent Note](../../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md).
    * @param seq - event sequence number.
    * @returns the accepted event, or undefined when the log does not contain it.
+   * @throws `HarnessError` with code `SESSION_EVENT_UNAVAILABLE` when the event's
+   *   body is within the log but no longer resident in memory.
    */
   eventAt(seq: SessionSeq): SessionEvent | undefined {
     // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
@@ -302,6 +328,8 @@ export class Session implements SessionInterface {
    * @param fromSeq - non-negative inclusive sequence number; defaults to the log start.
    * @param toSeqExclusive - non-negative exclusive sequence number; defaults to the current end.
    * @returns a frozen array of the selected deeply frozen events.
+   * @throws `HarnessError` with code `SESSION_EVENT_UNAVAILABLE` when a selected
+   *   event body is no longer resident in memory.
    */
   snapshotEvents(
     fromSeq: SessionLogOffset = SessionLogOffset(0),
@@ -317,12 +345,34 @@ export class Session implements SessionInterface {
    * @param fromSeq - non-negative inclusive sequence number; defaults to the log start.
    * @param toSeqExclusive - non-negative exclusive sequence number; defaults to the current end.
    * @returns a frozen array of the selected deeply frozen events.
+   * @throws `HarnessError` with code `SESSION_EVENT_UNAVAILABLE` when the range
+   *   contains released bodies and storage cannot serve them.
    */
   readEvents(
     fromSeq: SessionLogOffset = SessionLogOffset(0),
     toSeqExclusive: SessionLogOffset = this.seq,
   ): Promise<readonly SessionEvent[]> {
     return this.data.readEvents(fromSeq, toSeqExclusive)
+  }
+
+  /**
+   * Release event bodies that a committed, durable surface replacement retired.
+   * The caller has awaited the replacement's durability barrier and supplies
+   * exact original sequences no longer on the current surface. A Session with
+   * its own replay copy, or data without a storage-backed release capability,
+   * keeps every body and reports false.
+   * @param seqs - exact retired surface event sequences.
+   * @returns whether storage released every requested body.
+   * @throws when the data's storage-backed release read fails.
+   */
+  async releaseRetiredEvents(seqs: readonly SessionSeq[]): Promise<boolean> {
+    if (this.ownLog !== undefined || seqs.length === 0) return false
+    if (this.data.releaseEvents === undefined) return false
+    const current = new Set(this.surface.nodes)
+    if (seqs.some(seq => seq >= this.seq || current.has(seq))) return false
+    const released = await this.data.releaseEvents(seqs)
+    if (released) this.dropDerivedMessages()
+    return released
   }
 
   /**
@@ -339,6 +389,8 @@ export class Session implements SessionInterface {
    * @deprecated Existing logic may remain unmigrated for now, but new calls are prohibited.
    * See the [Agent Note](../../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md).
    * @returns a fresh array containing child-owned events in log order.
+   * @throws `HarnessError` with code `SESSION_EVENT_UNAVAILABLE` when a
+   *   child-owned event body is no longer resident in memory.
    */
   ownEvents(): readonly SessionEvent[] {
     // oxlint-disable-next-line typescript/no-deprecated -- Deprecated reader delegates to the deprecated range read.
@@ -406,9 +458,10 @@ export class Session implements SessionInterface {
         const callbacks = collectSessionCallbacks(entry.emitCtx, [entry.carrier, 'session/event', ...args])
         return { event, args, callbacks }
       })
-      for (const event of events) this.log.push(event)
+      if (this.ownLog !== undefined) for (const event of events) this.ownLog.push(event)
       this.data.append(events)
       acceptSurface()
+      if (events.some(invalidatesDerivedMessages)) this.dropDerivedMessages()
       if (entry !== undefined) {
         for (const { event, args, callbacks } of publications) {
           this.batchPublication = event
@@ -487,8 +540,9 @@ export class Session implements SessionInterface {
       const callbacks = entry === undefined
         ? undefined
         : collectSessionCallbacks(entry.emitCtx, [entry.carrier, 'session/event', ...callbackArgs])
-      this.log.push(event)
+      this.ownLog?.push(event)
       this.data.append([event])
+      if (invalidatesDerivedMessages(event)) this.dropDerivedMessages()
       if (entry !== undefined && callbacks !== undefined) {
         invokeContainedSessionObservers(entry.emitCtx, 'session/event', entry.id, callbackArgs, callbacks)
       }
@@ -570,6 +624,13 @@ export class Session implements SessionInterface {
   /** {@link SurfaceManager.contentGeneration} the cache was built under. */
   private derivedGeneration = 0
 
+  /** Drop messages derived from replaced surface content so retired event data can be collected. */
+  private dropDerivedMessages(): void {
+    if (this.derived.length === 0 && this.derivedNodes === 0) return
+    this.derived = []
+    this.derivedNodes = 0
+  }
+
   deriveMessages(): Message[] {
     const surface = this.surface
     const nodes = surface.nodes
@@ -580,10 +641,11 @@ export class Session implements SessionInterface {
       this.derivedGeneration = generation
     }
     for (const seq of nodes.slice(this.derivedNodes)) {
-      // Surface sequences are built from this.log — seq is always a valid
-      // index by construction. The non-null assertion expresses that invariant.
-      // oxlint-disable-next-line typescript/no-non-null-assertion
-      const msg = this.deriveEventMessage(this.log[seq]!)
+      const event = this.log[seq]
+      if (event === undefined) {
+        throw new HarnessError(`session "${this.id}" surface event ${seq} is no longer resident`, SESSION_EVENT_UNAVAILABLE)
+      }
+      const msg = this.deriveEventMessage(event)
       // A surface node is one of the five message-producing types, but an
       // empty-content assistant/message (a max-tokens step that hosts only
       // usage) derives to null and must not enter the transcript.
@@ -621,6 +683,10 @@ export class SessionStore extends Service implements SessionStoreInterface {
       this.projections.push(projection)
       return () => { this.projections.splice(this.projections.indexOf(projection), 1) }
     }, 'sessions.registerMessageProjection()')
+  }
+
+  createStoredSurfaceValidator(): StoredSurfaceValidator {
+    return createStoredSurfaceValidator(this.projections)
   }
 
   constructor(ctx: Context) {

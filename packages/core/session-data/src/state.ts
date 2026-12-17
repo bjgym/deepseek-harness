@@ -33,6 +33,12 @@ export const SESSION_STATE_VERSION_CONFLICT = 'SESSION_STATE_VERSION_CONFLICT'
  */
 export const SESSION_STATE_LOG_GAP = 'SESSION_STATE_LOG_GAP'
 
+/**
+ * `HarnessError` code of a state read whose missing cell would need committed
+ * event bodies that are no longer resident in memory.
+ */
+export const SESSION_STATE_HISTORY_UNAVAILABLE = 'SESSION_STATE_HISTORY_UNAVAILABLE'
+
 /** One key whose transition threw during an advance, reported once by the service. */
 export interface SessionStateFailure {
   readonly key: string
@@ -81,6 +87,15 @@ export interface StateEntry {
    * false, while a retained handle read can still advance them.
    */
   refs: number
+}
+
+/** The explicit unavailable error for a cell that cannot fold released history. */
+function historyUnavailable(def: ErasedStateDefinition, view: ReadonlySessionData, cause?: unknown): HarnessError {
+  return new HarnessError(
+    `session state ${JSON.stringify(def.key)} requires committed history from session "${view.header.id}" that is no longer resident`,
+    SESSION_STATE_HISTORY_UNAVAILABLE,
+    cause === undefined ? undefined : { cause },
+  )
 }
 
 /** One stored row its key's live generation accepted: the validated state and the row's seq. */
@@ -222,23 +237,33 @@ export class SessionStateRegistry {
       let cell = entry.cells.get(view)
       if (cell?.failure !== undefined) continue
       if (cell === undefined) {
-        // Late build mid-stream: fold history before this event (seq = log
-        // index, so the prefix slice is exact), then apply this event below.
-        cell = this.buildCell(
-          entry.def,
-          view.header,
-          view.inheritedEventCount,
-          // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-          view.snapshotEvents(SessionLogOffset(0), SessionLogOffset(event.seq)),
-        )
+        if (view.allEventsResident === false) {
+          cell = this.unavailableCell(entry.def, view)
+        } else {
+          // Late build mid-stream: fold history before this event (seq = log
+          // index, so the prefix slice is exact), then apply this event below.
+          cell = this.buildCell(
+            entry.def,
+            view.header,
+            view.inheritedEventCount,
+            // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
+            view.snapshotEvents(SessionLogOffset(0), SessionLogOffset(event.seq)),
+          )
+        }
         entry.cells.set(view, cell)
       } else {
-        this.advanceCell(
-          entry.def,
-          cell,
-          view,
-          event.seq === 0 ? -1 : SessionSeq(event.seq - 1),
-        )
+        try {
+          this.advanceCell(
+            entry.def,
+            cell,
+            view,
+            event.seq === 0 ? -1 : SessionSeq(event.seq - 1),
+          )
+        } catch (error: unknown) {
+          cell.failure ??= { error }
+          failures.push({ key: entry.def.key, seq: cell.observedSeq, error })
+          continue
+        }
       }
       try {
         // A stop during the prefix fold leaves this event unapplied too.
@@ -397,18 +422,35 @@ export class SessionStateRegistry {
   private cellFor(entry: StateEntry, view: ReadonlySessionData): StateCell {
     let cell = entry.cells.get(view)
     if (cell === undefined) {
-      cell = this.buildCell(
-        entry.def,
-        view.header,
-        view.inheritedEventCount,
-        // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-        view.snapshotEvents(),
-      )
+      if (view.allEventsResident === false) {
+        cell = this.unavailableCell(entry.def, view)
+      } else {
+        cell = this.buildCell(
+          entry.def,
+          view.header,
+          view.inheritedEventCount,
+          // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
+          view.snapshotEvents(),
+        )
+      }
       entry.cells.set(view, cell)
     } else {
-      this.advanceCell(entry.def, cell, view, cursorBefore(view.seq))
+      try {
+        this.advanceCell(entry.def, cell, view, cursorBefore(view.seq))
+      } catch (error: unknown) {
+        cell.failure ??= { error }
+      }
     }
     return cell
+  }
+
+  /** Create a cell at the empty prefix that reports released history as unavailable. */
+  private unavailableCell(def: ErasedStateDefinition, view: ReadonlySessionData): StateCell {
+    return {
+      state: def.init(view.header, view.inheritedEventCount),
+      observedSeq: -1,
+      failure: { error: historyUnavailable(def, view) },
+    }
   }
 
   /** Advance one existing cell through a contiguous Session prefix; a stopped cell stays where it is. */
@@ -420,8 +462,13 @@ export class SessionStateRegistry {
   ): void {
     if (cell.failure !== undefined || cell.observedSeq >= throughSeq) return
     for (let seq = cell.observedSeq + 1; seq <= throughSeq; seq++) {
-      // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-      const event = view.eventAt(SessionSeq(seq))
+      let event: SessionEvent | undefined
+      try {
+        // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
+        event = view.eventAt(SessionSeq(seq))
+      } catch (error: unknown) {
+        throw historyUnavailable(def, view, error)
+      }
       /* v8 ignore next 3 -- throughSeq never exceeds the committed log, whose seqs are contiguous by the Session invariant. */
       if (event === undefined || event.seq !== seq) {
         throw new HarnessError(`session state ${JSON.stringify(def.key)} cannot advance across missing seq ${String(seq)}`, SESSION_STATE_LOG_GAP)

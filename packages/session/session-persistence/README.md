@@ -29,11 +29,11 @@ Mount one persistence backend to make sessions durable. The backend registers it
 
 ### Choosing a backend
 
-Shipped profiles use the [JSONL](../session-persistence-jsonl/README.md) backend: one append-only `.jsonl.zstd` log per session. The separate [SQLite provider](../session-persistence-sqlite/README.md) saves logical events in a database and imports existing JSONL histories on first open. Both providers expose the same service and handle methods. A third-party backend may implement the service directly; the [backend contract](#understand-the-implementation) below is what it must honor.
+Shipped profiles use the [JSONL](../session-persistence-jsonl/README.md) backend: one append-only `.jsonl.zstd` log per session. The separate [SQLite provider](../session-persistence-sqlite/README.md) saves logical events in a database and imports existing JSONL histories on first open. Both providers expose the same required service and handle methods; bounded history windows are an additional optional capability. A third-party backend may implement the service directly; the [backend contract](#understand-the-implementation) below is what it must honor.
 
 ### What the service provides
 
-With a backend mounted, five service methods address stored sessions:
+With a backend mounted, five required service methods address stored sessions, and an optional bounded-history window can serve history reads:
 
 ```text
 const handle = await ctx.sessionPersistence.create(header)     // store a new session, take write ownership
@@ -42,9 +42,12 @@ const reader = await ctx.sessionPersistence.open(id, 'read')   // observe withou
 const snap = await ctx.sessionPersistence.stat(id)             // header + revision (+ eventCount / sizeBytes) without a log read
 const all = await ctx.sessionPersistence.list()                // one snapshot per visible stored session
 await ctx.sessionPersistence.flush()                           // backend-wide durability barrier over every active write handle
+const window = await ctx.sessionPersistence.openReadWindow(id) // optional pinned history window
 ```
 
 Service-level `flush()` drains every active write handle's routed events and materializes its session, exactly as each handle's own `flush` would; failures aggregate per session as an `AggregateError` without abandoning the sweep, and a handle closed mid-sweep counts as flushed because close itself drains durably.
+
+The optional `openReadWindow(id, options?)` capability returns a `SessionReadWindow` pinned to one stored header, inherited cut, and event count, or `undefined` when the backend cannot serve bounded reads for that Session. `read(offset, length)` materializes only the requested range and never observes later appends; it does not perform complete-prefix surface validation by itself, so callers needing cross-event proof replay the window through a surface validator or keep the complete observation path. With an active writer, the pinned count is the stored prefix at open; events the writer has accepted but not yet stored are excluded. The SQLite provider serves inline Sessions (including an active writer's committed prefix) and returns `undefined` for archived ones. The JSONL provider serves current-format, unseeded Zstandard logs (including an active writer's durable prefix); raw JSONL, seeded logs, historical generations, and torn tails return `undefined`. A representation change after open rejects later reads with `SessionReadWindowUnavailableError`.
 
 `create(header, { source, inheritedEventCount })` durably stores the complete fork history before returning the writer. `source.events` runs from seq 0: the parent's stored prefix through the exclusive `source.endSeq`, then the child's events; when `header.isSeeded` is true, they contain the inherited marker at `inheritedEventCount`. A backend that shares the prefix requires the parent to exist with at least `endSeq` persisted events and writes only the remainder; a copying backend writes all of them. Later parent appends do not change the child. See [`SessionPersistenceCreateOptions`](src/index.ts) for the source fields and creation failures.
 
@@ -154,6 +157,7 @@ These limits define where the seam's guarantees stop. They are current package c
 - **No deletion or retention API** — pruning stored sessions is out-of-band backend maintenance.
 - **`list()` is unpaginated and unfiltered** — it returns every stored session's snapshot; fine for local stores, unindexed at scale.
 - **Synthetic closers are the only crash story** — resume appends `interruptedTurnClosers` through the write handle; there is no partial-turn resume that continues an interrupted turn instead of closing it.
+- **Bounded history windows are provider-optional and incomplete** — the SQLite provider serves inline Sessions, while JSONL and archived SQLite Sessions return `undefined`; callers retain a complete-observation fallback.
 
 <a id="dev-note"></a>
 ### Dev Note

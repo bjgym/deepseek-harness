@@ -45,6 +45,8 @@ const eventRecords = current.events.map(catalog.encodeCurrentEvent)
 
 The `recovery` option selects strict row failure or recoverable suffix handling. `validation: 'current'` applies all installed current-format validation. `validation: 'transformed'` applies released current-format validation after historical migration, while already-current input receives only its codec's physical validation.
 
+Codecs that support partial reads expose `decodeRowAt(row, expectedSeq)` for storage indexes that already know one row's sequence. It checks row framing and sequence equality without complete-log recovery, inherited-cut, or relationship validation; callers retain their broader validation and fallback path.
+
 The recoverable decoder returns the accepted logical prefix. A codec may drop one malformed or sequence-gapped row and its uncommitted suffix, but a later decoded `turn/end` makes the original issue fatal.
 
 -----

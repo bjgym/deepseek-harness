@@ -8,6 +8,7 @@
 import {
   constants, zstdCompress, zstdDecompress, type ZstdOptions,
 } from 'node:zlib'
+import type { FileHandle } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { NodePrivateZstdFrameDecoder } from './zstd-private-decoder.ts'
 import { PublicZstdFrameDecoder } from './zstd-public-decoder.ts'
@@ -100,6 +101,97 @@ export function scanZstdFrames(buffer: Buffer, maxFrames = Number.POSITIVE_INFIN
     if (frames.length === maxFrames) return { frames }
   }
 
+  return { frames }
+}
+
+/**
+ * Read a bounded inode's complete Zstandard frame ranges without loading its compressed payloads.
+ * Structural failures reject like {@link scanZstdFrames}; EOF inside the final frame reports its start.
+ * @param handle - open read handle.
+ * @param size - pinned file size the caller is willing to inspect.
+ * @param signal - optional cancellation observed between metadata reads.
+ * @returns complete frame ranges and an optional incomplete-final-frame start.
+ */
+export async function scanZstdFramesFromFile(
+  handle: FileHandle,
+  size: number,
+  signal?: AbortSignal,
+): Promise<ZstdFrameScan> {
+  const frames: ZstdFrameRange[] = []
+  const readAt = async (position: number, length: number): Promise<Buffer | undefined> => {
+    if (position + length > size) return undefined
+    const buffer = Buffer.alloc(length)
+    let filled = 0
+    while (filled < length) {
+      signal?.throwIfAborted()
+      const { bytesRead } = await handle.read(buffer, filled, length - filled, position + filled)
+      signal?.throwIfAborted()
+      if (bytesRead === 0) return undefined
+      filled += bytesRead
+    }
+    return buffer
+  }
+  let offset = 0
+  while (offset < size) {
+    const start = offset
+    if (size - offset < 4) return { frames, tornStart: start }
+    const magic = await readAt(offset, 4)
+    if (magic === undefined || magic.readUInt32LE(0) !== ZSTD_MAGIC) {
+      throw /* plain-error: the synchronous frame scanner uses this structural error vocabulary. */ new Error(
+        `corrupt Zstandard session log: invalid frame magic at byte ${offset}`,
+      )
+    }
+    offset += 4
+    if (offset === size) return { frames, tornStart: start }
+
+    const descriptorBytes = await readAt(offset, 1)
+    if (descriptorBytes === undefined) return { frames, tornStart: start }
+    const descriptor = descriptorBytes.readUInt8(0)
+    offset += 1
+    if ((descriptor & 0x18) !== 0) {
+      throw /* plain-error: the synchronous frame scanner uses this structural error vocabulary. */ new Error(
+        `corrupt Zstandard session log: reserved frame-header bit at byte ${offset - 1}`,
+      )
+    }
+
+    const contentSizeFlag = descriptor >>> 6
+    const singleSegment = (descriptor & 0x20) !== 0
+    const checksum = (descriptor & 0x04) !== 0
+    const dictionaryFlag = descriptor & 0x03
+    const dictionaryBytes = dictionaryFlag === 3 ? 4 : dictionaryFlag
+    const contentSizeBytes = contentSizeFlag === 0
+      ? (singleSegment ? 1 : 0)
+      : 1 << contentSizeFlag
+    const remainingHeaderBytes = (singleSegment ? 0 : 1) + dictionaryBytes + contentSizeBytes
+    if (size - offset < remainingHeaderBytes) return { frames, tornStart: start }
+    offset += remainingHeaderBytes
+
+    for (;;) {
+      if (size - offset < 3) return { frames, tornStart: start }
+      const blockHeaderBytes = await readAt(offset, 3)
+      if (blockHeaderBytes === undefined) return { frames, tornStart: start }
+      const blockHeader = blockHeaderBytes.readUIntLE(0, 3)
+      offset += 3
+      const lastBlock = (blockHeader & 1) !== 0
+      const blockType = (blockHeader >>> 1) & 0x03
+      const blockSize = blockHeader >>> 3
+      if (blockType === 0x03) {
+        throw /* plain-error: the synchronous frame scanner uses this structural error vocabulary. */ new Error(
+          `corrupt Zstandard session log: reserved block type at byte ${offset - 3}`,
+        )
+      }
+      const payloadBytes = blockType === 0x01 ? 1 : blockSize
+      if (size - offset < payloadBytes) return { frames, tornStart: start }
+      offset += payloadBytes
+      if (lastBlock) break
+    }
+
+    if (checksum) {
+      if (size - offset < 4) return { frames, tornStart: start }
+      offset += 4
+    }
+    frames.push({ start, end: offset })
+  }
   return { frames }
 }
 

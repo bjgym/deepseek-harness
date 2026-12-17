@@ -438,6 +438,24 @@ describe('SessionTelemetryCoordinator on-demand capture', () => {
     expect(warn).toHaveBeenCalled()
   })
 
+  it('contains an unavailable history read without advancing the handoff cursor', async () => {
+    const { ctx, backend, coordinator } = await setup(new FakeBackend(), 'on-demand')
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
+    const session = await liveSession(ctx, 'on-demand-released')
+    appendTurn(session)
+    const read = vi.spyOn(session, 'snapshotEvents').mockImplementation(() => {
+      throw new Error('history released')
+    })
+
+    expect(() => { coordinator.captureSession(session) }).not.toThrow()
+    expect(backend.ledger()).toEqual([])
+    expect(warn).toHaveBeenCalled()
+
+    read.mockRestore()
+    coordinator.captureSession(session)
+    expect(backend.ledger().map(record => record.attributes['event.seq'])).toEqual([0, 1])
+  })
+
   it('captures a pending prefix after coordinator reload without retained records', async () => {
     const first = new FakeBackend()
     const { ctx, fiber } = await setup(first, 'on-demand')

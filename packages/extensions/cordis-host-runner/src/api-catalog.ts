@@ -3460,6 +3460,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'memoryPressure',
+    summary: 'Monitor the Host V8 heap and announce soft pressure transitions.',
+    description: 'Monitor the Host V8 heap and announce soft pressure transitions. Sampling is Host-only, bounded to one timer plus primitive snapshot values, and carries no Session, message, or model-visible data.',
+    methods: [],
+  },
+  {
     key: 'messageFeedback',
     summary: 'Canonical message-feedback service.',
     description: 'Canonical message-feedback service. Every operation resolves the wire `sessionId` to a live Session before touching the log. It does so itself rather than through Typert\'s `session` lookup, because that lookup is Agent-bound and refuses a subagent child by design, while feedback needs only the Session behind the id: a live child\'s log is readable and ratable like any other. Mutations append to the live log; `list` reads the final state of the Session\'s feedback projection.',
@@ -4405,7 +4411,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
   {
     key: 'sessionData',
     summary: 'Service (`ctx.sessionData`) that creates and opens SessionData.',
-    description: 'Service (`ctx.sessionData`) that creates and opens SessionData. Data binds the service instance that created it for its whole lifetime. Once this instance expires, because its plugin unloads or restarts, it creates and opens nothing more: `create` and a provider\'s `open` refuse with SESSION_DATA_SERVICE_UNAVAILABLE before any storage access, so a fork of data bound to an expired instance is refused and nothing is stored, as if the Session\'s persistence had failed. A replacement service never adopts existing data. The service also holds the State Map: registered state definitions and, per data view, one cell per key. A prepended `session/event` listener advances every live registration to the committed event in registration order; a read advances the read keys to the log end. A transition that throws stops its key at the watermark before the failure for that data: the key keeps the accepted prefix as its state, reports the thrown value through its meta, and folds no later event; other keys are unaffected. The service warns once per failed key.',
+    description: 'Service (`ctx.sessionData`) that creates and opens SessionData. Data binds the service instance that created it for its whole lifetime. Once this instance expires, because its plugin unloads or restarts, it creates and opens nothing more: `create` and a provider\'s `open` refuse with SESSION_DATA_SERVICE_UNAVAILABLE before any storage access, so a fork of data bound to an expired instance is refused and nothing is stored, as if the Session\'s persistence had failed. A replacement service never adopts existing data. The service also holds the State Map: registered state definitions and, per data view, one cell per key. A prepended `session/event` listener advances every live registration to the committed event in registration order; a read advances the read keys to the log end. A transition that throws stops its key at the watermark before the failure for that data: the key keeps the accepted prefix as its state, reports the thrown value through its meta, and folds no later event; other keys are unaffected. A cell that would need event bodies released from memory reports `SESSION_STATE_HISTORY_UNAVAILABLE` instead of folding a partial log. The service warns once per failed key.',
     methods: [
       {
         signature: 'register<K extends string, S>(registration: SessionStateRegistration<K, S>): SessionStateRegistrationResult<S>',
@@ -4511,6 +4517,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'id', description: 'the stored session to open.' }, { name: 'access', description: '`read` or `write`.' }, { name: 'options', description: 'optional cancellation.' }],
         returns: 'the open handle.',
         throws: ['{SessionPersistenceNotFoundError} when the session does not exist.', '{SessionAlreadyOwnedError} for `write` when ownership is taken.'],
+      },
+      {
+        signature: 'openReadWindow( id: SessionId, options?: SessionPersistenceOpenOptions, ): Promise<SessionReadWindow | undefined>',
+        description: 'Open a read-only window over one stored Session\'s history, pinned to its header, inherited cut, and event count. A backend that cannot serve the requested Session from bounded reads returns `undefined`; callers use the existing `stat` and complete-observation paths for availability and unsupported representations. The default implementation advertises no bounded-read capability. With an active writer, a provider may pin only the prefix it has stored at open; accepted events not yet stored are excluded.',
+        parameters: [{ name: 'id', description: 'stored Session identity.' }, { name: 'options', description: 'optional cancellation.' }],
+        returns: 'a pinned window, or `undefined` when bounded reads are unavailable.',
       },
       {
         signature: 'abstract flush(): Promise<void>',
@@ -4623,6 +4635,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Observe one exact live or prepared Session without a persistence listing preflight.',
         parameters: [{ name: 'sessionId', description: 'logical Session identity.' }, { name: 'options', description: 'cancellation and projection selection for this read.' }],
         returns: 'a caller-owned observation lease.',
+      },
+      {
+        signature: 'async openStoredHistoryWindow( sessionId: SessionId, signal?: AbortSignal, ): Promise<SessionReadWindow | undefined>',
+        description: 'Open a bounded read window over one cold Session when its backing persistence supports the capability and the stored log ends outside an open turn. A live Session, unsupported provider or representation, and an interrupted tail return `undefined`; callers keep the complete observation path for those cases and for absence, corruption, or projections. The window itself does not validate the complete surface; callers use validateStoredHistorySurface for pages that require cross-event proof.',
+        parameters: [{ name: 'sessionId', description: 'logical Session identity.' }, { name: 'signal', description: 'optional cancellation for opening and the tail check.' }],
+        returns: 'a pinned history window, or `undefined` when bounded history is unavailable.',
+      },
+      {
+        signature: 'async validateStoredHistorySurface( window: SessionReadWindow, signal?: AbortSignal, ): Promise<void>',
+        description: 'Validate the complete surface of one pinned stored-history prefix by reading it in bounded chunks. The window remains owned by the caller; this method does not close it. Only the current surface and request headers are retained while older non-surface history is released.',
+        parameters: [{ name: 'window', description: 'pinned window covering the stored prefix from seq 0.' }, { name: 'signal', description: 'optional cancellation.' }],
+        throws: ['when the stored range is unavailable, incomplete, or fails surface validation under the registered projections.'],
       },
       {
         signature: 'abstract searchSessions( request: SessionSearchRequest, exec?: SessionSearchExecContext, ): Promise<SessionSearchPage<SessionSearchHit>>',
@@ -4755,6 +4779,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'projection', description: 'pure definition owned by the event\'s plugin.' }],
         returns: 'the fiber-owned disposer.',
         throws: ['when another definition already owns this event type.'],
+      },
+      {
+        signature: 'createStoredSurfaceValidator(): StoredSurfaceValidator',
+        description: 'Create an incremental surface validator for a complete stored log read in bounded chunks, using the store\'s registered message projections.',
+        parameters: [],
+        returns: 'a validator that accepts events from sequence zero in order.',
       },
       {
         signature: 'enter(session: Session): () => void',
@@ -7042,6 +7072,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'A managed server\'s connection status or authorization view changed; read `list()` for the current authorization view.',
     description: 'A managed server\'s connection status or authorization view changed; read `list()` for the current authorization view. Emitted while the manager is live and either the entry is configured or registered, or a runtime record remains. Removed entries may emit cleanup failures; `watch` and `list()` report removals. Lifecycle operations do not wait for listeners. Synchronous throws and returned promise rejections are logged without skipping other listeners.',
     parameters: [{ name: 'name', description: 'the configured `servers` key or registered name.' }, { name: 'status', description: 'the status now current for that server.' }],
+  },
+  {
+    name: 'memory-pressure/transition',
+    mode: 'emit',
+    signature: '\'memory-pressure/transition\'(state: MemoryPressureSnapshot): void',
+    summary: 'Announce one memory-pressure level transition with the sampled state.',
+    description: 'Announce one memory-pressure level transition with the sampled state. Consumers shed optional work on `soft` and resume it on `normal`; the current state is also readable through `ctx.memoryPressure.snapshot`.',
+    parameters: [{ name: 'state', description: 'the sampled pressure state at the transition.' }],
   },
   {
     name: 'permission-presets/catalog-changed',
@@ -10572,6 +10610,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type McpServerRegistration = Omit<EntryInput, \'enabled\'>;',
   },
   {
+    name: 'MemoryPressureLevel',
+    declaration: 'export type MemoryPressureLevel = \'normal\' | \'soft\';',
+  },
+  {
+    name: 'MemoryPressureSnapshot',
+    declaration: 'export interface MemoryPressureSnapshot {\n    readonly level: MemoryPressureLevel;\n    readonly heapUsedBytes: number;\n    readonly heapLimitBytes: number;\n    readonly sampledAt: number;\n    readonly samples: number;\n    readonly softTransitions: number;\n    readonly resumedTransitions: number;\n}',
+  },
+  {
     name: 'Mergeability',
     declaration: 'export type Mergeability = \'mergeable\' | \'conflicting\' | \'unknown\';',
   },
@@ -11369,7 +11415,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ReadonlySessionData',
-    declaration: 'export interface ReadonlySessionData {\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly seq: SessionLogOffset;\n    readonly isEmpty: boolean;\n    readonly persistedEventCount?: SessionLogOffset;\n    readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[];\n    getState(key: string): SessionStateEntry<unknown> | undefined;\n    getStates(keys?: SessionStateKeySelection): SessionStateSnapshot;\n    fork(childId: SessionId, options: SessionForkOptions): Promise<SessionData>;\n}',
+    declaration: 'export interface ReadonlySessionData {\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly seq: SessionLogOffset;\n    readonly isEmpty: boolean;\n    readonly allEventsResident?: boolean;\n    readonly persistedEventCount?: SessionLogOffset;\n    readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[];\n    getState(key: string): SessionStateEntry<unknown> | undefined;\n    getStates(keys?: SessionStateKeySelection): SessionStateSnapshot;\n    fork(childId: SessionId, options: SessionForkOptions): Promise<SessionData>;\n}',
   },
   {
     name: 'ReadResultView',
@@ -11849,7 +11895,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'Session',
-    declaration: 'export interface Session {\n    readonly surface: SessionSurface;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly id: SessionId;\n    readonly firstLiveSeq: SessionLogOffset;\n    readonly firstLifecycleSeq: SessionLogOffset;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[];\n    readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>;\n    ownEvents(): readonly SessionEvent[];\n    isOwnSeq(seq: SessionSeq): boolean;\n    readonly seq: SessionLogOffset;\n    readonly currentBatchPublication: SessionEvent | undefined;\n    append(inputs: readonly SessionEventInput[]): readonly SessionEvent[];\n    append<T extends SessionEventType>(type: T, data: SessionEventMap[T], ...opts: T extends SurfaceEventType ? [\n        opts: SurfaceIntent<T>\n    ] : [\n    ]): SessionEvent<T>;\n    requestHeader(): EpochHeader | undefined;\n    requestContext(): RequestContext | undefined;\n    toolHistory(): ToolHistory;\n    deriveMessages(): Message[];\n    deriveEventMessage(event: SessionEvent): Message | null;\n}',
+    declaration: 'export interface Session {\n    readonly surface: SessionSurface;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly id: SessionId;\n    readonly firstLiveSeq: SessionLogOffset;\n    readonly firstLifecycleSeq: SessionLogOffset;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[];\n    readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>;\n    releaseRetiredEvents?(seqs: readonly SessionSeq[]): Promise<boolean>;\n    ownEvents(): readonly SessionEvent[];\n    isOwnSeq(seq: SessionSeq): boolean;\n    readonly seq: SessionLogOffset;\n    readonly currentBatchPublication: SessionEvent | undefined;\n    append(inputs: readonly SessionEventInput[]): readonly SessionEvent[];\n    append<T extends SessionEventType>(type: T, data: SessionEventMap[T], ...opts: T extends SurfaceEventType ? [\n        opts: SurfaceIntent<T>\n    ] : [\n    ]): SessionEvent<T>;\n    requestHeader(): EpochHeader | undefined;\n    requestContext(): RequestContext | undefined;\n    toolHistory(): ToolHistory;\n    deriveMessages(): Message[];\n    deriveEventMessage(event: SessionEvent): Message | null;\n}',
   },
   {
     name: 'SessionAccess',
@@ -11973,7 +12019,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionData',
-    declaration: 'export interface SessionData extends ReadonlySessionData {\n    append(events: readonly SessionEvent[]): void;\n    flush(): Promise<void>;\n    close(): Promise<void>;\n    readonlyView(): ReadonlySessionData;\n}',
+    declaration: 'export interface SessionData extends ReadonlySessionData {\n    append(events: readonly SessionEvent[]): void;\n    flush(): Promise<void>;\n    close(): Promise<void>;\n    releaseEvents?(seqs: readonly SessionSeq[]): Promise<boolean>;\n    readonlyView(): ReadonlySessionData;\n    eventLog?(): readonly (SessionEvent | undefined)[];\n}',
   },
   {
     name: 'SessionDataCreateOptions',
@@ -12225,7 +12271,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionMessageProjectionContext',
-    declaration: 'export interface SessionMessageProjectionContext {\n    nodes: readonly SessionSeq[];\n    events: readonly SessionEvent[];\n    baseSeq: SessionLogOffset;\n    messages: ReadonlyMap<SessionSeq, Message>;\n}',
+    declaration: 'export interface SessionMessageProjectionContext {\n    nodes: readonly SessionSeq[];\n    messages: ReadonlyMap<SessionSeq, Message>;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n}',
   },
   {
     name: 'SessionObservation',
@@ -12362,6 +12408,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionReadState',
     declaration: 'export interface SessionReadState {\n    readonly sessionId: SessionId;\n    readonly completedTurn: number;\n    readonly failed: boolean;\n    readonly readTurn: number;\n    readonly manualUnread: boolean;\n}',
+  },
+  {
+    name: 'SessionReadWindow',
+    declaration: 'export interface SessionReadWindow extends AsyncDisposable {\n    readonly id: SessionId;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly eventCount: SessionLogOffset;\n    read(offset?: number, length?: number, options?: SessionHandleReadOptions): Promise<SessionHandleReadResult>;\n    close(): Promise<void>;\n}',
   },
   {
     name: 'SessionRecord',
@@ -12970,6 +13020,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'StoredImageAttachment',
     declaration: 'export interface StoredImageAttachment {\n    ref: ImageAttachmentRef;\n    data: Uint8Array;\n}',
+  },
+  {
+    name: 'StoredSurfaceValidator',
+    declaration: 'export interface StoredSurfaceValidator {\n    validate(event: SessionEvent): void;\n}',
   },
   {
     name: 'StreamableHttpConfig',

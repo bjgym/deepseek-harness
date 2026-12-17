@@ -1,4 +1,4 @@
-/** Required performance budgets for cold Session preparation, first history, and Agent resume. */
+/** Required performance budgets and memory gates for cold Session preparation, history paging, surface release, and Agent resume. */
 
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -29,6 +29,7 @@ import {
   SYNTHETIC_CURRENT_FILENAME,
   SYNTHETIC_V0_FILENAME,
   writeSyntheticReleasedV0Session,
+  type SyntheticV0SessionShape,
   type SyntheticV0SessionWrite,
 } from './synthetic-released-v0-session.ts'
 import { writeSyntheticRetrySession, type SyntheticRetrySessionWrite } from './synthetic-retry-session.ts'
@@ -39,12 +40,18 @@ const SHAPE = { turns: 200, textDeltas: 500 } as const
 const RETRY_SHAPE = { turns: 20, retriesPerTurn: 500 } as const
 /** 25 turns × (200 text + 50 reasoning deltas) with 2 KiB per delta: a history page above the default byte budget. */
 const LARGE_EVENT_SHAPE = { turns: 25, textDeltas: 200, deltaPadding: 2_048 } as const
+/** Four times the turns of the first-history fixture: its complete event graph exceeds 128 MB while one 64-event window stays page-sized. */
+const HISTORY_PAGES_SHAPE = { turns: 100, textDeltas: 200, deltaPadding: 2_048 } as const
 /** Fresh processes per normal-heap scenario; the median enforces each timing budget. */
 const ATTEMPTS = 5
 /** A stuck child is reaped well before the outer test and hook deadlines. */
 const WORKER_TIMEOUT_MS = 60_000
 /** Old-space pressure check, kept independent from normal-heap timing samples. */
 const CONSTRAINED_HEAP_MB = 128
+/** Retained old-space growth allowed while the historical log grows fourfold. */
+const RETAINED_HEAP_GROWTH_LIMIT_MB = 8
+/** Minimum retained-heap saving required when the large history's surface release is skipped. */
+const SURFACE_RELEASE_MIN_SAVING_MB = 64
 
 type SessionAccessKind = 'first-open' | 'post-upgrade-reopen'
 type SessionBenchmarkEndpoint = 'phases' | 'first-history' | 'agent-resume'
@@ -52,6 +59,16 @@ const LARGE_EVENT_CASE: BenchmarkCase = {
   id: 'session-open/large-event/first-history-encoded',
   measures: 'Host delivery and JSON encoding of the first history snapshot for a Session with large embedded event payloads under a 128 MB old-space limit.',
   affects: 'Opening a Session with large tool or message output in the Web client.',
+}
+const HISTORY_PAGES_CASE: BenchmarkCase = {
+  id: 'session-open/large-event/all-history-pages',
+  measures: 'Host walking every history page of 25- and 100-turn Sessions with large embedded event payloads under a 128 MB old-space limit; retained heap must not grow with history length.',
+  affects: 'Opening and scrolling through a long Session with large tool or message output in the Web client.',
+}
+const HISTORY_RELEASE_CASE: BenchmarkCase = {
+  id: 'session-open/large-event/retained-after-surface-release',
+  measures: 'Retained old-space after replacing the non-system surface messages, flushing, and releasing retired bodies for 25- and 100-turn Sessions.',
+  affects: 'Keeping a long active Session open after history compaction.',
 }
 
 const SOURCE_GENERATION_BY_ACCESS = {
@@ -177,14 +194,37 @@ function runWorker(
   root: string,
   scenario: SessionOpenBenchmarkScenario,
   heapLimitMb?: number,
+  timeoutMs: number = WORKER_TIMEOUT_MS,
 ): Promise<WorkerRun> {
   return runBuiltBenchmarkWorker({
     worker: WORKER,
     args: [root, scenario],
-    timeoutMs: WORKER_TIMEOUT_MS,
+    timeoutMs,
     exposeGc: true,
     ...(heapLimitMb === undefined ? {} : { heapLimitMb }),
   })
+}
+
+interface CurrentFormatSource {
+  readonly currentPath: string
+  readonly facts: SyntheticV0SessionWrite
+}
+
+async function prepareCurrentFormatSource(
+  scratch: string,
+  label: string,
+  shape: SyntheticV0SessionShape,
+): Promise<CurrentFormatSource> {
+  const sourceRoot = join(scratch, `${label}-source`)
+  const facts = await writeSyntheticReleasedV0Session(sourceRoot, shape)
+  const templateRoot = join(scratch, `${label}-template`)
+  await mkdir(join(templateRoot, SYNTHETIC_SESSION_DIRECTORY), { recursive: true })
+  await copyFile(facts.path, join(templateRoot, SYNTHETIC_SESSION_DIRECTORY, SYNTHETIC_V0_FILENAME))
+  requireReport(await runWorker(templateRoot, 'agent-resume', undefined, 120_000), 'agent-resume')
+  return {
+    currentPath: join(templateRoot, SYNTHETIC_SESSION_DIRECTORY, SYNTHETIC_CURRENT_FILENAME),
+    facts,
+  }
 }
 
 function requireReport(
@@ -614,5 +654,161 @@ describe('first history of a Session with large event payloads', () => {
     })
     recordPeakMemory(LARGE_EVENT_CASE, { peakRssMb: report.afterGc.peakRssMb })
     expect(report.encodedBytes).toBeGreaterThan(0)
+  })
+})
+
+describe('large-history memory gates', () => {
+  let scratch = ''
+  let smallSource: CurrentFormatSource | undefined
+  let largeSource: CurrentFormatSource | undefined
+  let sample = 0
+
+  beforeAll(async () => {
+    scratch = await mkdtemp(join(tmpdir(), 'dsh-session-history-pages-bench-'))
+    smallSource = await prepareCurrentFormatSource(scratch, 'history-pages-small', LARGE_EVENT_SHAPE)
+    largeSource = await prepareCurrentFormatSource(scratch, 'history-pages-large', HISTORY_PAGES_SHAPE)
+  }, 180_000)
+  afterAll(async () => { await rm(scratch, { recursive: true, force: true }) })
+
+  async function copyCurrent(current: CurrentFormatSource): Promise<string> {
+    const root = join(scratch, `sample-${String(sample++)}`)
+    await mkdir(join(root, SYNTHETIC_SESSION_DIRECTORY), { recursive: true })
+    await copyFile(current.currentPath, join(root, SYNTHETIC_SESSION_DIRECTORY, SYNTHETIC_CURRENT_FILENAME))
+    return root
+  }
+
+  it('walks every history page under a constrained heap without retained growth', async () => {
+    if (smallSource === undefined || largeSource === undefined) {
+      throw new Error('large-event current-format Session sources are not prepared')
+    }
+    const smallReport = requireReport(
+      await runWorker(await copyCurrent(smallSource), 'history-pages', CONSTRAINED_HEAP_MB, 120_000),
+      'history-pages',
+      CONSTRAINED_HEAP_MB,
+    )
+    const largeReport = requireReport(
+      await runWorker(await copyCurrent(largeSource), 'history-pages', CONSTRAINED_HEAP_MB, 120_000),
+      'history-pages',
+      CONSTRAINED_HEAP_MB,
+    )
+    if (smallReport.pages === undefined || smallReport.records === undefined) {
+      throw new Error('small history-pages run did not report page and record counts')
+    }
+    if (largeReport.pages === undefined || largeReport.records === undefined) {
+      throw new Error('history-pages did not report page and record counts')
+    }
+    console.log(JSON.stringify({
+      benchmark: HISTORY_PAGES_CASE.id,
+      small: {
+        workload: {
+          ...LARGE_EVENT_SHAPE,
+          events: smallSource.facts.events,
+          logicalBytes: smallSource.facts.logicalBytes,
+          compressedBytes: smallSource.facts.compressedBytes,
+        },
+        heapLimitMb: CONSTRAINED_HEAP_MB,
+        report: smallReport,
+      },
+      large: {
+        workload: {
+          ...HISTORY_PAGES_SHAPE,
+          events: largeSource.facts.events,
+          logicalBytes: largeSource.facts.logicalBytes,
+          compressedBytes: largeSource.facts.compressedBytes,
+        },
+        heapLimitMb: CONSTRAINED_HEAP_MB,
+        report: largeReport,
+      },
+      retainedHeapGrowthLimitMb: RETAINED_HEAP_GROWTH_LIMIT_MB,
+    }))
+    recordPeakMemory(HISTORY_PAGES_CASE, { peakRssMb: largeReport.afterGc.peakRssMb })
+    expect(smallReport.pages).toBeGreaterThan(1)
+    expect(smallReport.records).toBeGreaterThan(0)
+    expect(largeReport.pages).toBeGreaterThan(1)
+    expect(largeReport.records).toBeGreaterThan(smallReport.records)
+    expect(largeReport.retained.heapUsedMb - smallReport.retained.heapUsedMb)
+      .toBeLessThanOrEqual(RETAINED_HEAP_GROWTH_LIMIT_MB)
+  })
+
+  it('releases retired surface bodies so retained heap stays flat as history grows', async () => {
+    if (smallSource === undefined || largeSource === undefined) {
+      throw new Error('large-event current-format Session sources are not prepared')
+    }
+    const smallReport = requireReport(
+      await runWorker(await copyCurrent(smallSource), 'surface-release'),
+      'surface-release',
+    )
+    const largeReport = requireReport(
+      await runWorker(await copyCurrent(largeSource), 'surface-release'),
+      'surface-release',
+    )
+    const retainReport = requireReport(
+      await runWorker(await copyCurrent(largeSource), 'surface-retain'),
+      'surface-retain',
+    )
+    console.log(JSON.stringify({
+      benchmark: HISTORY_RELEASE_CASE.id,
+      small: {
+        workload: {
+          ...LARGE_EVENT_SHAPE,
+          events: smallSource.facts.events,
+          logicalBytes: smallSource.facts.logicalBytes,
+          compressedBytes: smallSource.facts.compressedBytes,
+        },
+        report: smallReport,
+      },
+      large: {
+        workload: {
+          ...HISTORY_PAGES_SHAPE,
+          events: largeSource.facts.events,
+          logicalBytes: largeSource.facts.logicalBytes,
+          compressedBytes: largeSource.facts.compressedBytes,
+        },
+        report: largeReport,
+      },
+      retain: {
+        workload: {
+          ...HISTORY_PAGES_SHAPE,
+          events: largeSource.facts.events,
+          logicalBytes: largeSource.facts.logicalBytes,
+          compressedBytes: largeSource.facts.compressedBytes,
+        },
+        report: retainReport,
+      },
+      retainedHeapGrowthLimitMb: RETAINED_HEAP_GROWTH_LIMIT_MB,
+      surfaceReleaseMinSavingMb: SURFACE_RELEASE_MIN_SAVING_MB,
+    }))
+    recordPeakMemory(HISTORY_RELEASE_CASE, { peakRssMb: largeReport.afterGc.peakRssMb })
+    expect(smallReport.released).toBe(true)
+    expect(largeReport.released).toBe(true)
+    expect(retainReport.released).toBe(false)
+    expect(largeReport.retained.heapUsedMb - smallReport.retained.heapUsedMb)
+      .toBeLessThanOrEqual(RETAINED_HEAP_GROWTH_LIMIT_MB)
+    expect(retainReport.retained.heapUsedMb - largeReport.retained.heapUsedMb)
+      .toBeGreaterThan(SURFACE_RELEASE_MIN_SAVING_MB)
+  })
+
+  it('fails the complete-log path under the same heap limit', async () => {
+    if (largeSource === undefined) throw new Error('large-event current-format Session source is not prepared')
+    const run = await runWorker(await copyCurrent(largeSource), 'history-complete', CONSTRAINED_HEAP_MB)
+    const fatal = run.stderr.split('\n').filter(line => /FATAL ERROR|heap limit|out of memory/i.test(line))
+    console.log(JSON.stringify({
+      benchmark: 'session-open/large-event/all-history-pages/complete-history-control',
+      workload: {
+        ...HISTORY_PAGES_SHAPE,
+        events: largeSource.facts.events,
+        logicalBytes: largeSource.facts.logicalBytes,
+        compressedBytes: largeSource.facts.compressedBytes,
+      },
+      heapLimitMb: CONSTRAINED_HEAP_MB,
+      exitCode: run.exitCode,
+      signal: run.signal,
+      timedOut: run.timedOut,
+      fatal,
+    }))
+    expect(run.timedOut).toBe(false)
+    expect(run.report).toBeUndefined()
+    expect(run.exitCode).not.toBe(0)
+    expect(fatal.length).toBeGreaterThan(0)
   })
 })

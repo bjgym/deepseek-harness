@@ -207,6 +207,7 @@
     { "path": "./packages/core/session" },
     { "path": "./packages/core/session-data" },
     { "path": "./packages/core/session-store" },
+    { "path": "./packages/core/memory-pressure" },
     { "path": "./packages/core/scope" },
     { "path": "./packages/typert/protocol" },
     { "path": "./packages/typert/registry" },

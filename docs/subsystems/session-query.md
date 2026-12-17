@@ -298,6 +298,10 @@ interface SessionEventWindow {
 }
 ```
 
+## Bounded history windows
+
+`openStoredHistoryWindow(sessionId, signal?)` returns the persistence layer's pinned [`SessionReadWindow`](persistence.md#bounded-history-windows) only for an eligible cold Session whose stored tail ends outside an open turn. A live Session or an unavailable/unsupported representation returns `undefined`; callers retain the complete observation path for those cases, absence, corruption, and projections. The window pins the header, inherited cut, and stored event count and reads only requested ranges. `validateStoredHistorySurface(window, signal?)` replays the returned window's pinned prefix under the registered message projections, validating cross-event surface relationships while retaining only the current surface and request headers; callers use it when a history page selects records that need cross-event proof, and a rejection leaves the complete-observation fallback available.
+
 ## Event relationships
 
 Event traces distinguish positional surface replacement from events cited as sources. Every seq list contains direct links except `replacementChain`, which follows immediate replacers from the target to the final positional replacement.
@@ -395,6 +399,31 @@ getListMetadata(session: Session): SessionListMetadata
  * @returns a caller-owned observation lease.
  */
 observeSession( sessionId: SessionId, options: SessionObservationOptions = {}, ): Promise<SessionObservation>
+
+/**
+ * Open a bounded read window over one cold Session when its backing
+ * persistence supports the capability and the stored log ends outside an
+ * open turn. A live Session, unsupported provider or representation, and an
+ * interrupted tail return `undefined`; callers keep the complete observation
+ * path for those cases and for absence, corruption, or projections. The
+ * window itself does not validate the complete surface; callers use
+ * {@link validateStoredHistorySurface} for pages that require cross-event proof.
+ * @param sessionId - logical Session identity.
+ * @param signal - optional cancellation for opening and the tail check.
+ * @returns a pinned history window, or `undefined` when bounded history is unavailable.
+ */
+async openStoredHistoryWindow( sessionId: SessionId, signal?: AbortSignal, ): Promise<SessionReadWindow | undefined>
+
+/**
+ * Validate the complete surface of one pinned stored-history prefix by
+ * reading it in bounded chunks. The window remains owned by the caller; this
+ * method does not close it. Only the current surface and request headers are
+ * retained while older non-surface history is released.
+ * @param window - pinned window covering the stored prefix from seq 0.
+ * @param signal - optional cancellation.
+ * @throws when the stored range is unavailable, incomplete, or fails surface validation under the registered projections.
+ */
+async validateStoredHistorySurface( window: SessionReadWindow, signal?: AbortSignal, ): Promise<void>
 
 /**
  * Search the live-preferred logical corpus and group by session.
@@ -512,7 +541,7 @@ async traceEvent(request: SessionEventTraceRequest, signal?: AbortSignal): Promi
 async readEvent(request: SessionEventReadRequest, signal?: AbortSignal): Promise<SessionEventWindow>
 ```
 
-Types: [Session](session.md) · [SessionId](core.md) · [SessionTitleSnapshot](session-title.md)
+Types: [Session](session.md) · [SessionId](core.md) · [SessionReadWindow](persistence.md) · [SessionTitleSnapshot](session-title.md)
 
 Source: [`packages/session-query/session-query/src/index.ts`](../../packages/session-query/session-query/src/index.ts)
 <!-- END GENERATED cordis-surface -->

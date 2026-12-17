@@ -15,10 +15,11 @@ import { SESSION_FORMAT_VERSION, KNOWN_SESSION_EVENT_TYPES, SessionLogOffset, Se
 import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import { assertContiguous, materializeAppendBatch, validateStoredEvents, SessionAlreadyExistsError,
   SessionAlreadyOwnedError, SessionFormatUnsupportedError, SessionHandleClosedError, SessionPersistenceCorruptionError,
-  SessionPersistenceNotFoundError, SessionPersistenceRevision, SessionReadOnlyError,
+  SessionPersistenceNotFoundError, SessionPersistenceRevision, SessionReadOnlyError, SessionReadWindowUnavailableError,
   sessionFormatVersionRefusal } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionAccess, SessionHandle, SessionHandleAppendOptions, SessionHandleFlushOptions,
-  SessionHandleReadOptions, SessionPersistenceCreateOptions, SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
+  SessionHandleReadOptions, SessionPersistenceCreateOptions, SessionPersistenceSnapshot,
+  SessionReadWindow } from '@deepseek-ai/dsh-session-persistence'
 import { decodeHeader, decodeEvent, materializeHeader } from './codec.ts'
 import { SessionWriteLease } from './lease.ts'
 import { ensureDurableDirectoryWin32 } from './win32.ts'
@@ -1113,9 +1114,16 @@ export class SqliteStore {
    * @param offset - first sequence.
    * @param length - maximum number of events.
    * @param signal - optional cancellation while reading an archive.
+   * @param options - set `rejectArchive` for a bounded window that must not load a cold archive.
    * @returns independently owned event slice.
    */
-  async read(header: SessionHeader, offset: number, length: number, signal?: AbortSignal): Promise<SessionEvent[]> {
+  async read(
+    header: SessionHeader,
+    offset: number,
+    length: number,
+    signal?: AbortSignal,
+    options?: { readonly rejectArchive?: boolean },
+  ): Promise<SessionEvent[]> {
     this.assertHealthy()
     if (this.pendingCreates.has(header.id)) return []
     const db = await this.database()
@@ -1170,12 +1178,17 @@ export class SqliteStore {
     }, 'DEFERRED')
     // Another process may have archived after this read handle opened. Recheck in the same snapshot as the payload read.
     if (stored.archive !== undefined) {
+      if (options?.rejectArchive === true) {
+        throw new SessionReadWindowUnavailableError(header.id, 'the stored Session history was archived')
+      }
       try { return (await this.archivedEvents(header, stored.archive, stored.meta, signal)).slice(offset, offset + length) }
       catch (error: unknown) {
         signal?.throwIfAborted()
         this.check()
         // A concurrent open may commit the inline payloads and remove the archive before this handle reads it.
-        if (this.coldRow(db, header.id)?.archive !== stored.archive.archive) return this.read(header, offset, length, signal)
+        if (this.coldRow(db, header.id)?.archive !== stored.archive.archive) {
+          return this.read(header, offset, length, signal, options)
+        }
         throw error
       }
     }
@@ -1203,6 +1216,36 @@ export class SqliteStore {
     const events = validateStoredEvents(header, decoded, { kind: 'sqlite', path: this.path })
     assertContiguous(header.id, events, offset)
     return events
+  }
+
+  /**
+   * Open a pinned read-only history window over one inline Session without
+   * warming an archived Session or materializing its complete log. An active
+   * writer is allowed: the window pins the committed event count, excluding
+   * events still buffered by the writer.
+   * @param id - stored Session identity.
+   * @param signal - optional cancellation.
+   * @returns a pinned window, or `undefined` when this store cannot serve one.
+   */
+  async openReadWindow(id: SessionId, signal?: AbortSignal): Promise<SessionReadWindow | undefined> {
+    this.assertHealthy()
+    signal?.throwIfAborted()
+    if (this.pendingCreates.has(id)) return undefined
+    if (!await this.exists()) return undefined
+    const db = await this.database()
+    signal?.throwIfAborted()
+    const row = this.row(db, id)
+    if (row === undefined || this.coldRow(db, id) !== undefined) return undefined
+    const header = this.parseHeader(id, row.header)
+    if (header.id !== id) throw new HarnessError('SQLite Session identity mismatch', 'SESSION_STORAGE_CORRUPT')
+    await this.touch(db, id)
+    if (this.coldRow(db, id) !== undefined) return undefined
+    return new SqliteReadWindow(
+      header,
+      SessionLogOffset(row.inherited_count),
+      SessionLogOffset(row.event_count),
+      this,
+    )
   }
 
   /**
@@ -1481,6 +1524,48 @@ export class SqliteStore {
       this.statements.clear()
       if (failures.length > 0) throw new AggregateError(failures, 'SQLite disposal failed')
     })()
+  }
+}
+
+/** One bounded, pinned read-only view over an inline SQLite Session's event rows. */
+class SqliteReadWindow implements SessionReadWindow {
+  private closed = false
+
+  constructor(
+    readonly header: SessionHeader,
+    readonly inheritedEventCount: SessionLogOffset,
+    readonly eventCount: SessionLogOffset,
+    private readonly store: SqliteStore,
+  ) {}
+
+  get id(): SessionId {
+    return this.header.id
+  }
+
+  async read(
+    offset = 0,
+    length = Number.MAX_SAFE_INTEGER,
+    options?: SessionHandleReadOptions,
+  ): Promise<{ readonly eventState: 'detached'; readonly events: readonly SessionEvent[] }> {
+    if (this.closed) throw new SessionHandleClosedError(this.id, 'read')
+    options?.signal?.throwIfAborted()
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
+      throw /* plain-error: the bounded window mirrors SessionHandle.read argument validation. */ new RangeError('read offset and length must be non-negative safe integers')
+    }
+    const available = Math.max(0, this.eventCount - offset)
+    const count = Math.min(length, available)
+    if (count === 0) return { eventState: 'detached', events: [] }
+    const events = await this.store.read(this.header, offset, count, options?.signal, { rejectArchive: true })
+    return { eventState: 'detached', events }
+  }
+
+  close(): Promise<void> {
+    this.closed = true
+    return Promise.resolve()
+  }
+
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close()
   }
 }
 

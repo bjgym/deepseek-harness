@@ -2,18 +2,18 @@
 # section, a hash of its English and Chinese blocks outside code blocks and generated regions.
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-12-15-memory-bounded-session-history.md
-/agent-note-byte-bounded-session-history-and-remote-stream-frames:
-  en: 107da38fa7598d22
-  zh: cbd2bfc97c76b44f
-/agent-note-byte-bounded-session-history-and-remote-stream-frames/problem:
+/agent-note-byte-bounded-session-history:
+  en: 5e569310553763f6
+  zh: 22b481225817f7cf
+/agent-note-byte-bounded-session-history/problem:
   en: e66a050c1e20b97a
   zh: a20ccbfb2b3a5500
-/agent-note-byte-bounded-session-history-and-remote-stream-frames/decision:
-  en: 250f88d23fdeb1fc
-  zh: 6bfc67d3003bcb18
-/agent-note-byte-bounded-session-history-and-remote-stream-frames/alternatives-considered:
-  en: bdf20a8f7d6255f6
-  zh: d4fe8676b616ef23
-/agent-note-byte-bounded-session-history-and-remote-stream-frames/consequences:
-  en: 8e3bbffa39743889
-  zh: 32ca991c75267561
+/agent-note-byte-bounded-session-history/decision:
+  en: 02bdb69f7e05acd6
+  zh: 2df71405e7517bf0
+/agent-note-byte-bounded-session-history/alternatives-considered:
+  en: 85ec1ee0ed588f13
+  zh: 9ed4859dbc26addb
+/agent-note-byte-bounded-session-history/consequences:
+  en: 03b9338dff620f2c
+  zh: 05efd6535e1c478c

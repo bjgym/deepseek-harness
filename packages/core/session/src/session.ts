@@ -99,6 +99,18 @@ export interface Session {
   readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>
 
   /**
+   * Release event bodies that a committed, durable surface replacement has retired.
+   * The caller has awaited the replacement's durability barrier and supplies the
+   * exact original sequences no longer on the current surface. Implementations
+   * refuse a current or out-of-range position and report false when this
+   * Session's data cannot serve released bodies.
+   * @param seqs - exact retired surface event sequences.
+   * @returns whether storage released every requested body.
+   * @throws when the data's storage-backed release read fails.
+   */
+  releaseRetiredEvents?(seqs: readonly SessionSeq[]): Promise<boolean>
+
+  /**
    * Return this Session's events after its fork-inherited prefix.
    * @deprecated Existing logic may remain unmigrated for now, but new calls are prohibited.
    * See the [Agent Note](../../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md).

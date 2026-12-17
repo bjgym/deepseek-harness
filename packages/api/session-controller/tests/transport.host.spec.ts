@@ -247,15 +247,22 @@ describe('Session history and Web follow', () => {
     const opening = iterator.next()
 
     const attached = await createLiveSession(ctx, { id: sessionId, meta: header, seed: [event('fixture/seed', SessionSeq(0))] })
-    observed.resolve({
+    const observation: SessionObservation = {
       source: 'live',
       header: attached.header,
+      inheritedEventCount: attached.inheritedEventCount,
       events: attached.snapshotEvents(),
-      cursor: attached.seq - 1,
-      projections: { asOfSeq: attached.seq - 1, values: {} },
-      retain: vi.fn(),
-      [Symbol.dispose]: vi.fn(),
-    } as unknown as SessionObservation)
+      cursor: attached.seq === 0 ? -1 : SessionSeq(attached.seq - 1),
+      projections: {
+        asOfSeq: attached.seq === 0 ? -1 : SessionSeq(attached.seq - 1),
+        values: {},
+        meta: {},
+      },
+      data: attached.readonlyView(),
+      retain: () => observation,
+      [Symbol.dispose]: () => {},
+    }
+    observed.resolve(observation)
     await expect(opening).resolves.toMatchObject({
       done: false,
       value: {
@@ -483,18 +490,19 @@ describe('Session history and Web follow', () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
     const sessionId = brandString<SessionId>('promotion-failure')
-    const meta = { version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 1, cwd: '/workspace' }
+    const meta: SessionHeader = { version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 1, cwd: '/workspace', isSeeded: false }
     const disposePromotion = vi.fn()
-    const promotion = {
-      source: 'prepared', header: meta, events: [], cursor: -1,
-      projections: { asOfSeq: -1, values: {} },
-      retain: vi.fn(), [Symbol.dispose]: disposePromotion,
-    } as unknown as SessionObservation
-    const source = {
+    const promotion: SessionObservation = {
+      source: 'prepared', header: meta, ...observationData(meta),
+      inheritedEventCount: SessionLogOffset(0), events: [], cursor: -1,
+      projections: { asOfSeq: -1, values: {}, meta: {} },
+      retain: () => promotion, [Symbol.dispose]: disposePromotion,
+    }
+    const source: SessionObservation = {
       ...promotion,
       retain: () => promotion,
       [Symbol.dispose]: vi.fn(),
-    } as SessionObservation
+    }
     ctx.provide('sessionQuery', {
       observeSession: () => Promise.resolve(source),
     } as never)

@@ -12,7 +12,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { errorChain } from '@deepseek-ai/dsh-llm'
-import type { Session, SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import {
   assertContiguous,
   SessionAlreadyExistsError,
@@ -51,6 +52,13 @@ export interface JsonlHandleStorage {
   truncateTornTail(header: SessionHeader, truncateTo: number): Promise<void>
   /** Resolve the current-generation artifact path, or `undefined` when absent. */
   resolveCurrentLog(id: SessionId, signal?: AbortSignal): Promise<string | undefined>
+  /**
+   * Resolve the current artifact and its byte size for a durable read snapshot.
+   * @param header - the active writer's stored header.
+   * @param signal - optional cancellation.
+   * @returns the current artifact path and size, or `undefined` when absent.
+   */
+  durableArtifact(header: SessionHeader, signal?: AbortSignal): Promise<{ readonly path: string; readonly size: number } | undefined>
   /** Read and validate the stored log at `path`, including its established event aliasing state. */
   readStoredLog(path: string, expectedId: SessionId, signal?: AbortSignal): Promise<SessionHandleReadResult>
   /** Whether the id is still a created-but-unmaterialized session here. */
@@ -107,6 +115,37 @@ export class JsonlSessionHandle implements SessionHandle {
   /** Exact fork-inherited prefix length stored with this session's log. */
   get inheritedEventCount(): SessionLogOffset {
     return this.state.inheritedEventCount
+  }
+
+  /**
+   * Capture this writer's durable stored prefix for a bounded read window.
+   * The snapshot serializes behind accepted mutations, so its event count,
+   * artifact path, and byte size describe one durable boundary. It never
+   * drains the routed live buffer or forces another durability barrier.
+   * @param signal - optional cancellation.
+   * @returns the durable cut, or `undefined` for read handles, closed or
+   *   unmaterialized writers, and writers whose torn or recovered tail still awaits repair.
+   */
+  durableReadSnapshot(
+    signal?: AbortSignal,
+  ): Promise<{ readonly eventCount: SessionLogOffset; readonly path: string; readonly size: number } | undefined> {
+    if (this.access !== 'write') return Promise.resolve(undefined)
+    if (this.closing !== undefined) return Promise.resolve(undefined)
+    signal?.throwIfAborted()
+    return this.enqueueChain(async () => {
+      signal?.throwIfAborted()
+      if (this.closing !== undefined) return undefined
+      if (!this.state.materialized
+        || this.state.tornTruncateTo !== undefined
+        || (this.state.recoveredTail?.length ?? 0) > 0) return undefined
+      const artifact = await this.storage.durableArtifact(this.header, signal)
+      if (artifact === undefined) return undefined
+      return {
+        eventCount: SessionLogOffset(this.state.cursor),
+        path: artifact.path,
+        size: artifact.size,
+      }
+    })
   }
 
   /** Completion of an already-started close, including its final durability drain. */
@@ -358,9 +397,9 @@ export class JsonlSessionHandle implements SessionHandle {
   }
 
   /** Serialize one operation onto the chain without the closed-handle refusal (drain-from-close). */
-  private enqueueChain(op: () => Promise<void>): Promise<void> {
+  private enqueueChain<T>(op: () => Promise<T>): Promise<T> {
     const next = this.chain.then(op)
-    this.chain = next.catch(() => {})
+    this.chain = next.then(() => undefined, () => undefined)
     return next
   }
 
@@ -433,6 +472,15 @@ export class JsonlBackendTracker {
   claimWrite(id: SessionId): void {
     if (this.writers.has(id)) throw new SessionAlreadyOwnedError(id)
     this.writers.set(id, null)
+  }
+
+  /**
+   * The active writer handle for one Session.
+   * @param id - Session identity.
+   * @returns the handle, `null` while a write claim is still being constructed, or `undefined` when no writer owns it.
+   */
+  activeWriter(id: SessionId): JsonlSessionHandle | null | undefined {
+    return this.writers.get(id)
   }
 
   /**

@@ -142,6 +142,14 @@ describe('releasedV2SessionFormatCodec headers', () => {
 })
 
 describe('releasedV2SessionFormatCodec rows', () => {
+  it('decodes one indexed row without earlier rows and rejects a different sequence', () => {
+    const event = userMessage(7, [2, 3])
+    const row = releasedV2SessionFormatCodec.encodeEvent(event)
+    expect(releasedV2SessionFormatCodec.decodeRowAt(row, 7)).toEqual(event)
+    expect(() => releasedV2SessionFormatCodec.decodeRowAt(row, 6)).toThrow(/seq/)
+    expect(() => releasedV2SessionFormatCodec.decodeRowAt({ ...row, seq: 8 }, 7)).toThrow(/seq/)
+  })
+
   it('stores one event per row and compacts scalar, pair, and long-run source-event references exactly', () => {
     const source = artifact([
       feedback(0),

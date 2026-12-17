@@ -6,7 +6,9 @@ import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import type { HistoryController } from '../history/controller.ts'
 import { addressId, rejectNotFound } from '../history.ts'
 import { EventListener, ListenerBuffer } from '../history/listener.ts'
-import { history, projections, resolveHistoryRequest, validateObservationAddress } from '../history/controller.ts'
+import {
+  historyFromObservation, projections, resolveHistoryRequest, validateObservationAddress,
+} from '../history/controller.ts'
 import type { SessionFollowFrame, SessionFollowRequest } from '../types.ts'
 
 /** Combines opening data and consumes transformed listener output from one queue. */
@@ -56,9 +58,16 @@ export class WebController {
       ...assistantSnapshot === undefined ? {} : { assistantStream: assistantSnapshot.baseline },
     }
     const fixedBytes = Buffer.byteLength(JSON.stringify({ ...snapshotBase, records: [] }), 'utf8')
+    const openingPage = await historyFromObservation(
+      observation,
+      spec,
+      this.historyController.recordBudget(fixedBytes),
+      signal,
+      window => this.ctx.sessionQuery.validateStoredHistorySurface(window, signal),
+    )
     const opening: SessionFollowFrame = {
       ...snapshotBase,
-      ...history(observation, spec, this.historyController.recordBudget(fixedBytes)),
+      ...openingPage,
     }
     listener.setCursor(opening.cursor)
     if (assistantListener !== undefined && assistantSnapshot !== undefined) assistantListener.setOrdinalCut(assistantSnapshot.ordinal)

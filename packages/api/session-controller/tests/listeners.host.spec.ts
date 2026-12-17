@@ -3,7 +3,7 @@ import type { Agent, AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { LlmAttemptId } from '@deepseek-ai/dsh-llm'
-import { type SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset, type SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EventListener, ListenerBuffer, ProjectionListener, eventItem } from '../src/history/listener.ts'
@@ -79,6 +79,20 @@ describe('ListenerBuffer', () => {
     await expect(second.items()[Symbol.asyncIterator]().next()).rejects.toThrow('transform failure')
   })
 
+  it('awaits asynchronous transforms in queue order', async () => {
+    const { ctx, abort } = await fixture()
+    using buffer = new ListenerBuffer<string>(ctx, abort.signal)
+    const input = buffer.createInput<number>(async function* (value) {
+      await Promise.resolve(value)
+      yield `n:${value}`
+    })
+    input.append(1)
+    input.append(2)
+    const values = buffer.items()[Symbol.asyncIterator]()
+    expect(await values.next()).toEqual({ done: false, value: 'n:1' })
+    expect(await values.next()).toEqual({ done: false, value: 'n:2' })
+  })
+
   it('does not emit after transformation closes its own buffer', async () => {
     const { ctx, abort } = await fixture()
     using buffer = new ListenerBuffer<number>(ctx, abort.signal)
@@ -146,12 +160,16 @@ describe('EventListener', () => {
     const { ctx, session, abort } = await fixture()
     session.append('turn/start', { turn: 1 })
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const read = vi.spyOn(session, 'readEvents')
+    const snapshot = vi.spyOn(session, 'snapshotEvents')
     using queue = new ListenerBuffer<SessionEventEntry>(ctx, abort.signal)
     const listener = new EventListener(ctx, session.id, abort.signal, queue)
     listener.setCursor(-1)
     ctx.emit('session/created', session)
     const values = queue.items()[Symbol.asyncIterator]()
     expect(await values.next()).toMatchObject({ value: { event: { seq: 0 } } })
+    expect(read).toHaveBeenCalled()
+    expect(snapshot).not.toHaveBeenCalled()
     listener[Symbol.dispose]()
     const waiting = values.next()
     abort.abort()
@@ -172,11 +190,13 @@ describe('EventListener', () => {
   it('handles raw events and rejects a noncontiguous supplied creation prefix', async () => {
     const { session } = await fixture()
     const event = session.append('turn/start', { turn: 1 })
-    expect(eventItem({ type: 'event', session, event })).toEqual({ events: [event], next: 1 })
-    expect(eventItem({ type: 'created', session, end: 0 })).toEqual({ events: [], next: undefined })
-    vi.spyOn(session, 'snapshotEvents').mockReturnValue([{ ...event, seq: SessionSeq(1) }])
-    expect(() => eventItem({ type: 'created', session, end: 2 }, 0)).toThrow('skipped seq')
-    expect(eventItem({ type: 'created', session, end: 2 })).toMatchObject({ next: 2 })
+    await expect(eventItem({ type: 'event', session, event })).resolves.toEqual({ events: [event], next: 1 })
+    await expect(eventItem({ type: 'created', session, end: 0 })).resolves.toEqual({ events: [], next: undefined })
+    const read = vi.spyOn(session, 'readEvents')
+      .mockResolvedValue([{ ...event, seq: SessionSeq(1) }])
+    await expect(eventItem({ type: 'created', session, end: 2 }, 0)).rejects.toThrow('skipped seq')
+    expect(read).toHaveBeenCalledWith(SessionLogOffset(0), SessionLogOffset(2))
+    await expect(eventItem({ type: 'created', session, end: 2 })).resolves.toMatchObject({ next: 2 })
   })
 })
 

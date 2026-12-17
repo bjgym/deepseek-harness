@@ -3,6 +3,7 @@
 import {
   isAppendSurfaceEvent,
   SessionLogOffset,
+  SessionSeq,
 } from '@deepseek-ai/dsh-session'
 import type {
   SessionEvent,
@@ -12,11 +13,13 @@ import type {
   SessionSeqCursor,
 } from '@deepseek-ai/dsh-session'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
+import type { SessionReadWindow } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-subagent'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type {
   SessionAddress,
   SessionEventEntry,
+  SessionEventsPage,
   SessionHistoryRecord,
   SessionPageRequest,
   SessionWireEvent,
@@ -29,6 +32,9 @@ export const DEFAULT_HISTORY_PAGE_BYTES = 4 * 1024 * 1024
 /** Encoded bytes reserved for the transport envelope around one history-bearing frame. */
 const HISTORY_FRAME_OVERHEAD_BYTES = 1024
 const MESSAGE_TYPES = new Set(['user/message', 'assistant/message'])
+const COMPLETE_SURFACE_TYPES = new Set(['compaction/summary', 'compaction/prune', 'image/offload'])
+/** Internal backward-scan batch for a stored window; it changes I/O batching, not page semantics. */
+const HISTORY_WINDOW_SCAN_EVENTS = 64
 
 /**
  * Compute the encoded budget for one records array inside a transport frame.
@@ -155,16 +161,139 @@ export function paginate(
   maxRecordsBytes?: number,
 ): { readonly events: SessionEvent[]; readonly hasMore: boolean } {
   const end = SessionLogOffset(Math.min(throughSeq + 1, beforeSeq ?? throughSeq + 1))
+  const cut = messageCut(events, 0, end, maxMessages, turnWindow)?.cut ?? 0
+  const limited = maxRecordsBytes === undefined ? cut : cutByRecordBytes(events, 0, end, cut, maxRecordsBytes)
+  return { events: events.slice(limited, end), hasMore: limited > 0 }
+}
+
+/**
+ * Cut one message-aligned backwards page from a stored window.
+ * @param window - pinned bounded history window.
+ * @param beforeSeq - exclusive upper offset of an older page.
+ * @param maxMessages - message budget.
+ * @param throughSeq - inclusive log cut.
+ * @param turnWindow - optional turn-boundary stop rule.
+ * @param maxRecordsBytes - optional encoded-byte budget for the returned records array.
+ * @param signal - read cancellation.
+ * @returns the page and whether older events remain, or `undefined` when the
+ * window could not provide a complete contiguous range.
+ */
+export async function paginateWindow(
+  window: SessionReadWindow,
+  beforeSeq: SessionLogOffsetType | undefined,
+  maxMessages: number,
+  throughSeq: SessionSeqCursor,
+  turnWindow?: SessionPageRequest['turnWindow'],
+  maxRecordsBytes?: number,
+  signal?: AbortSignal,
+): Promise<{ readonly events: SessionEvent[]; readonly hasMore: boolean } | undefined> {
+  const end = Math.min(throughSeq + 1, beforeSeq ?? throughSeq + 1)
+  if (end <= 0) return { events: [], hasMore: false }
+  let baseSeq = Math.max(0, end - HISTORY_WINDOW_SCAN_EVENTS)
+  let events = await readWindowRange(window, baseSeq, end, signal)
+  if (events === undefined) return undefined
+  for (;;) {
+    const cut = messageCut(events, baseSeq, end, maxMessages, turnWindow)
+    if (cut === undefined) {
+      if (baseSeq === 0) {
+        const limited = maxRecordsBytes === undefined ? 0 : cutByRecordBytes(events, baseSeq, end, 0, maxRecordsBytes)
+        return { events: events.slice(limited - baseSeq, end - baseSeq), hasMore: limited > 0 }
+      }
+      const nextBase = Math.max(0, baseSeq - HISTORY_WINDOW_SCAN_EVENTS)
+      const older = await readWindowRange(window, nextBase, baseSeq, signal)
+      if (older === undefined) return undefined
+      events = [...older, ...events]
+      baseSeq = nextBase
+      continue
+    }
+    if (cut.cut < baseSeq) {
+      const older = await readWindowRange(window, cut.cut, baseSeq, signal)
+      if (older === undefined) return undefined
+      events = [...older, ...events]
+      baseSeq = cut.cut
+      continue
+    }
+    const limited = maxRecordsBytes === undefined ? cut.cut : cutByRecordBytes(events, baseSeq, end, cut.cut, maxRecordsBytes)
+    return { events: events.slice(limited - baseSeq, end - baseSeq), hasMore: limited > 0 }
+  }
+}
+
+/**
+ * Resolve a stored window's response cursor against a request cut.
+ * @param eventCount - pinned stored event count.
+ * @param request - page request carrying an optional inclusive cut.
+ * @returns the cursor, or `undefined` when the requested cut is beyond the stored log.
+ */
+export function storedHistoryCursor(
+  eventCount: SessionLogOffsetType,
+  request: Pick<SessionPageRequest, 'throughSeq'>,
+): SessionSeqCursor | undefined {
+  const last: SessionSeqCursor = eventCount === 0 ? -1 : SessionSeq(eventCount - 1)
+  const cursor: SessionSeqCursor = request.throughSeq === undefined
+    ? last
+    : request.throughSeq === -1 ? -1 : SessionSeq(request.throughSeq)
+  return cursor > last ? undefined : cursor
+}
+
+/**
+ * Convert one stored window range to a history page.
+ * @param window - pinned bounded history window.
+ * @param request - validated page window and optional cut.
+ * @param cursor - page cursor resolved against the window's stored event count.
+ * @param maxRecordsBytes - optional encoded-byte budget for the records array.
+ * @param signal - read cancellation.
+ * @param validateCompleteSurface - optional complete-prefix surface validator used when the page carries cross-event metadata.
+ * @returns the page, or `undefined` when the caller must use the complete observation path.
+ */
+export async function historyFromStoredWindow(
+  window: SessionReadWindow,
+  request: Omit<SessionPageRequest, 'address'> & { readonly maxMessages: number },
+  cursor: SessionSeqCursor,
+  maxRecordsBytes?: number,
+  signal?: AbortSignal,
+  validateCompleteSurface?: () => Promise<void>,
+): Promise<SessionEventsPage | undefined> {
+  const page = await paginateWindow(
+    window,
+    request.beforeSeq === undefined ? undefined : SessionLogOffset(request.beforeSeq),
+    request.maxMessages,
+    cursor,
+    request.turnWindow,
+    maxRecordsBytes,
+    signal,
+  )
+  if (page === undefined || page.events.length === 0) return undefined
+  if (page.events.some(requiresCompleteSurfaceValidation)) {
+    if (validateCompleteSurface === undefined) return undefined
+    await validateCompleteSurface()
+  }
+  return { cursor, records: pageRecords(page.events), hasMore: page.hasMore }
+}
+
+/**
+ * Select the newest message- or turn-aligned cut while scanning a contiguous suffix.
+ * @param events - contiguous suffix.
+ * @param baseSeq - absolute sequence of the suffix's first event.
+ * @param end - exclusive absolute end offset.
+ * @param maxMessages - message budget.
+ * @param turnWindow - optional turn-boundary stop rule.
+ * @returns the selected cut, or `undefined` when neither budget identifies one.
+ */
+function messageCut(
+  events: readonly SessionEvent[],
+  baseSeq: number,
+  end: number,
+  maxMessages: number,
+  turnWindow: SessionPageRequest['turnWindow'],
+): { readonly cut: number } | undefined {
   let count = 0
   let turns = 0
-  let cut = SessionLogOffset(0)
-  for (let index = end - 1; index >= 0; index--) {
-    const event = events[index] as SessionEvent
+  for (let index = end - 1; index >= baseSeq; index--) {
+    const event = events[index - baseSeq] as SessionEvent
     if (turnWindow !== undefined && event.type === 'turn/start') {
       turns++
       if (count >= turnWindow.minMessages && turns >= turnWindow.minTurns) {
-        cut = SessionLogOffset(index)
-        break
+        return { cut: index }
       }
     }
     if (!MESSAGE_TYPES.has(event.type) || !isAppendSurfaceEvent(event)) continue
@@ -176,18 +305,15 @@ export function paginate(
         if (source < groupStart) groupStart = source
       }
     }
-    if (count >= maxMessages) {
-      cut = SessionLogOffset(groupStart)
-      break
-    }
+    if (count >= maxMessages) return { cut: groupStart }
   }
-  const limited = maxRecordsBytes === undefined ? cut : cutByRecordBytes(events, end, cut, maxRecordsBytes)
-  return { events: events.slice(limited, end), hasMore: limited > 0 }
+  return undefined
 }
 
 /**
  * Keep the newest record-aligned range that fits the encoded-byte budget.
- * @param events - contiguous events starting at seq 0.
+ * @param events - contiguous suffix.
+ * @param baseSeq - absolute sequence of `events[0]`.
  * @param end - exclusive upper offset.
  * @param baseCut - oldest offset allowed by the message and turn budgets.
  * @param maxBytes - encoded-byte budget for the records array.
@@ -195,6 +321,7 @@ export function paginate(
  */
 function cutByRecordBytes(
   events: readonly SessionEvent[],
+  baseSeq: number,
   end: number,
   baseCut: number,
   maxBytes: number,
@@ -206,7 +333,7 @@ function cutByRecordBytes(
   let chosenAligned: number | undefined
   let chosen: number | undefined
   for (let index = end - 1; index >= baseCut; index--) {
-    const event = events[index] as SessionEvent
+    const event = events[index - baseSeq] as SessionEvent
     const encoded = Buffer.byteLength(JSON.stringify(entryFor(event)), 'utf8')
     bytes += encoded + (records > 0 ? 1 : 0)
     records++
@@ -232,6 +359,37 @@ function cutByRecordBytes(
     if (index === baseCut) break
   }
   return chosenAligned ?? chosen ?? baseCut
+}
+
+/**
+ * Read one exact contiguous range from a pinned window.
+ * @param window - pinned history window.
+ * @param start - inclusive start sequence.
+ * @param end - exclusive end sequence.
+ * @param signal - read cancellation.
+ * @returns the range events, or `undefined` when the backend returned a shorter range.
+ */
+async function readWindowRange(
+  window: SessionReadWindow,
+  start: number,
+  end: number,
+  signal: AbortSignal | undefined,
+): Promise<SessionEvent[] | undefined> {
+  if (end === start) return []
+  signal?.throwIfAborted()
+  const page = await window.read(start, end - start, signal === undefined ? undefined : { signal })
+  return page.events.length === end - start ? [...page.events] : undefined
+}
+
+/**
+ * Whether a page event needs full-log surface relationships to be validated.
+ * @param event - selected page event.
+ * @returns true when the page must use the complete observation path.
+ */
+function requiresCompleteSurfaceValidation(event: SessionEvent): boolean {
+  if (event.sourceEventSeqs !== undefined) return true
+  if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') return true
+  return COMPLETE_SURFACE_TYPES.has(event.type)
 }
 
 /**

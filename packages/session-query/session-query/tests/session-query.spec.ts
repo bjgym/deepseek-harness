@@ -9,6 +9,7 @@ import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { SessionEvent, SessionHeader, SessionId as SessionIdType } from '@deepseek-ai/dsh-session'
 import SessionPersistence, {
+  SessionHandleClosedError,
   SessionPersistenceCorruptionError,
   SessionPersistenceNotFoundError,
   type SessionPersistenceRevision,
@@ -20,6 +21,7 @@ import type {
   SessionHandleReadOptions,
   SessionHandleReadResult,
   SessionPersistenceSnapshot,
+  SessionReadWindow,
 } from '@deepseek-ai/dsh-session-persistence'
 import SessionQueryEngine, {
   SESSION_QUERY_DEFAULT_PERSISTED_INSPECT_CONCURRENCY,
@@ -114,6 +116,44 @@ class TestHandle implements SessionHandle {
   }
 }
 
+class TestReadWindow implements SessionReadWindow {
+  readonly inheritedEventCount = SessionLogOffset(0)
+  readonly eventCount: SessionLogOffset
+  private closed = false
+
+  constructor(readonly header: SessionHeader, private readonly events: SessionEvent[]) {
+    this.eventCount = SessionLogOffset(events.length)
+  }
+
+  get id(): SessionIdType {
+    return this.header.id
+  }
+
+  async read(offset = 0, length = Number.MAX_SAFE_INTEGER, options?: SessionHandleReadOptions): Promise<SessionHandleReadResult> {
+    if (this.closed) throw new SessionHandleClosedError(this.id, 'read')
+    options?.signal?.throwIfAborted()
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
+      throw new RangeError('read offset and length must be non-negative safe integers')
+    }
+    const available = Math.max(0, this.eventCount - offset)
+    const count = Math.min(length, available)
+    if (count === 0) return { eventState: 'detached', events: [] }
+    return { eventState: 'detached', events: structuredClone(this.events.slice(offset, offset + count)) }
+  }
+
+  close(): Promise<void> {
+    if (!this.closed) {
+      this.closed = true
+      TestPersistence.windowCloseCalls += 1
+    }
+    return Promise.resolve()
+  }
+
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close()
+  }
+}
+
 function entryRevision(entry: { events: SessionEvent[] }): SessionPersistenceRevision {
   return brandString<SessionPersistenceRevision>(`events:${entry.events.length}`)
 }
@@ -133,6 +173,8 @@ class TestPersistence extends SessionPersistence {
   static readCalls: SessionIdType[] = []
   static listSignals: Array<AbortSignal | undefined> = []
   static readSignals: Array<AbortSignal | undefined> = []
+  static windowOpenCalls = 0
+  static windowCloseCalls = 0
 
   static reset(entries: readonly { meta: SessionHeader; events: SessionEvent[] }[] = []): void {
     this.entries = new Map(entries.map(entry => [entry.meta.id, structuredClone(entry)]))
@@ -146,6 +188,8 @@ class TestPersistence extends SessionPersistence {
     this.readCalls = []
     this.listSignals = []
     this.readSignals = []
+    this.windowOpenCalls = 0
+    this.windowCloseCalls = 0
   }
 
   create(header: SessionHeader): Promise<SessionHandle> {
@@ -160,6 +204,13 @@ class TestPersistence extends SessionPersistence {
     const entry = TestPersistence.entries.get(id)
     if (entry === undefined) return Promise.reject(new SessionPersistenceNotFoundError(id))
     return Promise.resolve(new TestHandle(id, structuredClone(entry.meta), access))
+  }
+
+  override openReadWindow(id: SessionIdType): Promise<SessionReadWindow | undefined> {
+    TestPersistence.windowOpenCalls += 1
+    const entry = TestPersistence.entries.get(id)
+    if (entry === undefined) return Promise.resolve(undefined)
+    return Promise.resolve(new TestReadWindow(structuredClone(entry.meta), structuredClone(entry.events)))
   }
 
   stat(id: SessionIdType): Promise<SessionPersistenceSnapshot | undefined> {
@@ -482,6 +533,26 @@ describe.each(cancellableExactReads.filter(read => read.inspects))(
 )
 
 describe('session-query exact reads', () => {
+  it('reads a live complete log through the storage-backed range contract', async () => {
+    const ctx = await liveContext()
+    const live = await createLiveSession(ctx, { id: brandString<SessionId>('live-range-read') })
+    live.append('turn/start', { turn: 1 })
+    live.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'complete history' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    live.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const reads = vi.spyOn(live, 'readEvents')
+    const snapshots = vi.spyOn(live, 'snapshotEvents')
+
+    const snapshot = await ctx.sessionQuery.readSession(live.id)
+
+    expect(snapshot.events.map(event => event.type)).toEqual(['turn/start', 'user/message', 'turn/end'])
+    expect(reads).toHaveBeenCalledOnce()
+    expect(snapshots).not.toHaveBeenCalled()
+    await ctx.fiber.dispose()
+  })
+
   it('returns a detached replay-valid full log and rejects a corrupt persisted seed', async () => {
     const valid = header('valid-log', 2)
     const corrupt = header('corrupt-log', 1)
@@ -1339,5 +1410,112 @@ describe('session-query exact reads', () => {
     release()
     await disposing
     await persistence.dispose()
+  })
+})
+
+describe('stored history windows', () => {
+  it('opens a balanced stored window with its pinned metadata and ranges', async () => {
+    const stored = header('stored-window')
+    const events: SessionEvent[] = [
+      { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+      { type: 'turn/end', seq: SessionSeq(1), time: 2, data: { turn: 1, reason: { kind: 'completed' } } },
+    ]
+    TestPersistence.reset([{ meta: stored, events }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    try {
+      const window = await ctx.sessionQuery.openStoredHistoryWindow(stored.id)
+      if (window === undefined) throw new Error('expected a stored history window')
+      expect(window.header.id).toBe(stored.id)
+      expect(window.inheritedEventCount).toBe(0)
+      expect(window.eventCount).toBe(events.length)
+      expect((await window.read(0, 1)).events).toEqual(events.slice(0, 1))
+      await window.close()
+      expect(TestPersistence.windowOpenCalls).toBe(1)
+      expect(TestPersistence.windowCloseCalls).toBe(1)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('rejects a pinned surface that fails cross-event validation with the query surface code', async () => {
+    const stored = header('stored-window-invalid-surface')
+    const source: SessionEvent<'user/message'> = {
+      type: 'user/message',
+      seq: SessionSeq(0),
+      time: 1,
+      data: createUserMessage({ content: [{ type: 'text', text: 'source' }], source: { kind: 'user' } }),
+      surfaceOp: 'append',
+    }
+    const invalid: SessionEvent<'user/message'> = {
+      type: 'user/message',
+      seq: SessionSeq(1),
+      time: 2,
+      data: createUserMessage({ content: [{ type: 'text', text: 'replacement' }], source: { kind: 'user' } }),
+      surfaceOp: { op: 'replace', startSeq: SessionSeq(0), endSeq: SessionSeq(0) },
+    }
+    TestPersistence.reset([{ meta: stored, events: [source, invalid] }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    try {
+      const window = await ctx.sessionQuery.openStoredHistoryWindow(stored.id)
+      if (window === undefined) throw new Error('expected a stored history window')
+      await expect(ctx.sessionQuery.validateStoredHistorySurface(window))
+        .rejects.toMatchObject({ code: 'SESSION_QUERY_INVALID_SURFACE' })
+      await window.close()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('returns undefined for a live Session, an open stored turn, or a missing persistence provider', async () => {
+    const stored = header('stored-unavailable')
+    TestPersistence.reset([{ meta: stored, events: [{ type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } }] }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    try {
+      expect(await ctx.sessionQuery.openStoredHistoryWindow(stored.id)).toBeUndefined()
+      expect(TestPersistence.windowOpenCalls).toBe(1)
+      expect(TestPersistence.windowCloseCalls).toBe(1)
+
+      TestPersistence.reset([{ meta: stored, events: [] }])
+      await createLiveSession(ctx, { id: stored.id })
+      expect(await ctx.sessionQuery.openStoredHistoryWindow(stored.id)).toBeUndefined()
+      expect(TestPersistence.windowOpenCalls).toBe(0)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+
+    const withoutPersistence = await liveContext()
+    try {
+      expect(await withoutPersistence.sessionQuery.openStoredHistoryWindow(stored.id)).toBeUndefined()
+    } finally {
+      await withoutPersistence.fiber.dispose()
+    }
+  })
+
+  it('scans past one tail chunk before deciding an early turn is open', async () => {
+    const stored = header('stored-deep-turn')
+    const events: SessionEvent[] = [
+      { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+      ...Array.from({ length: 40 }, (_, index) => ({
+        type: 'user/message' as const,
+        seq: SessionSeq(index + 1),
+        time: index + 2,
+        data: createUserMessage({
+          content: [{ type: 'text' as const, text: `message ${String(index)}` }],
+          source: { kind: 'user' as const },
+        }),
+        surfaceOp: 'append' as const,
+      })),
+    ]
+    TestPersistence.reset([{ meta: stored, events }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    try {
+      expect(await ctx.sessionQuery.openStoredHistoryWindow(stored.id)).toBeUndefined()
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })

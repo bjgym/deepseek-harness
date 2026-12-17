@@ -27,7 +27,7 @@ agent 可以在会话期间发现并加载 skill。对于注册了 `skill` 工�
 
 skill 发现、目录更新与显式 skill 调用均使用 Session 的当前工作目录，或其调用所针对的执行宿主中的检出目录（例如用 `change_host` 切换后）：查找会带上该执行宿主，使提供方在该处读取项目 skill，而已安装的 skill 仍留在本地宿主。当[工具执行宿主插件](../../experimental/tool-exec-host/README.zh.md)的可选 `ctx.toolExecHosts` 服务报告模型可以切换宿主时，已加载 skill 的基础目录会标明其所在宿主。当它报告模型无法切换宿主时，选中的执行宿主就是 agent 唯一的机器：skill 目录、`skill` 工具和 `/name` 调用只保留资源位于该宿主上的目录中、位于 URL，或没有资源基底的 skill；文件系统提供方读取该宿主家目录下的 skill 根目录，而不是本机的。
 
-与 skill 注册表一起挂载该插件，即可让 agent 拥有会话 skill 目录和 `skill` 加载工具。它需要 `ctx.agents`、`ctx.tools` 与 `ctx.skills`。
+与 skill 注册表一起挂载该插件，即可让 agent 拥有会话 skill 目录和 `skill` 加载工具。它需要 `ctx.agents`、`ctx.tools`、`ctx.skills`、`ctx.workingDirectory` 与 `ctx.sessionProjections`。
 
 ### 何时选择
 
@@ -83,7 +83,7 @@ skill 发现、目录更新与显式 skill 调用均使用 Session 的当前工�
 
 ### 目录生命周期
 
-在继承其注册的作用域中，每次符合条件的 `agent/pre-step` 时，插件都会快照调用会话的 skill 目录，过滤出模型可调用的 skill，并把条目与完整性的 digest 同会话日志中最新可见的 `skill-catalog` 消息做比较。digest 变化时，它把包含替换目录的持久用户角色消息交给 `enter` 决策；空替换会显式停用较早的名称。快照不完整时仍会发布可读条目，并附带发现警告和持久化的 `incomplete: true` 来源元数据，即使已无可用条目。完整性也参与 digest，因此恢复后即使条目相同也会清除警告；不完整观测会重试而非缓存。该监听器只为插件注册其工具的作用域中的 Agent 运行，因此该插件既可全局挂载，也可挂在单个 agent 的组合内；它不读取任何工具注册表，因此限制或遮蔽该工具的作用域仍会收到目录。
+在继承其注册的作用域中，每次符合条件的 `agent/pre-step` 时，插件都会快照调用会话的 skill 目录，过滤出模型可调用的 skill，并把条目与完整性的 digest 同当前表层上最新可见的 `skill-catalog` 消息做比较。digest 变化时，它把包含替换目录的持久用户角色消息交给 `enter` 决策；空替换会显式停用较早的名称。快照不完整时仍会发布可读条目，并附带发现警告和持久化的 `incomplete: true` 来源元数据，即使已无可用条目。完整性也参与 digest，因此恢复后即使条目相同也会清除警告；不完整观测会重试而非缓存。一个仅供 host 使用的 `skillCatalogPublished` 投影记录是否曾追加过可用目录，因此该比较不会扫描已释放的历史。该监听器只为插件注册其工具的作用域中的 Agent 运行，因此该插件既可全局挂载，也可挂在单个 agent 的组合内；它不读取任何工具注册表，因此限制或遮蔽该工具的作用域仍会收到目录。
 
 ### 调用边界
 

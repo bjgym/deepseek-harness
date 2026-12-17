@@ -5,7 +5,22 @@
 
 import type { Session } from './session.ts'
 import type { SessionMessageProjection } from './surface.ts'
-import type { SessionId } from './types.ts'
+import type { SessionEvent, SessionId } from './types.ts'
+
+/**
+ * Incremental validator for one complete stored Session log supplied in
+ * ascending chunks. It retains only the current surface event bodies and
+ * request headers and accepts events from sequence zero without gaps.
+ */
+export interface StoredSurfaceValidator {
+  /**
+   * Validate the next event and advance the retained surface.
+   * @param event - next committed event in the stored log.
+   * @throws when the sequence, surface metadata, a message projection, or a
+   *   cross-event reference is invalid.
+   */
+  validate(event: SessionEvent): void
+}
 
 /**
  * The session store service (`ctx.sessions`): constructs Sessions from Session
@@ -25,6 +40,13 @@ export interface SessionStore {
    * @throws when another definition already owns this event type.
    */
   registerMessageProjection(projection: SessionMessageProjection): () => Promise<void>
+
+  /**
+   * Create an incremental surface validator for a complete stored log read in
+   * bounded chunks, using the store's registered message projections.
+   * @returns a validator that accepts events from sequence zero in order.
+   */
+  createStoredSurfaceValidator(): StoredSurfaceValidator
 
   /**
    * Enter a session into the store: install the module-private

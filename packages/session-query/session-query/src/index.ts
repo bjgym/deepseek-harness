@@ -8,6 +8,7 @@ import { currentSessionMessageProjections } from '@deepseek-ai/dsh-session-forma
 import { Context, Service } from '@deepseek-ai/cordis'
 import {
   type Session,
+  type SessionEvent,
   SessionSeq,
   snapshotSessionEvent,
   type SessionId,
@@ -15,7 +16,9 @@ import {
 } from '@deepseek-ai/dsh-session'
 import { validateSessionLog } from '@deepseek-ai/dsh-session-store'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
+import type { SessionReadWindow } from '@deepseek-ai/dsh-session-persistence'
 import { foldSessionTitle } from '@deepseek-ai/dsh-session-title'
+import type {} from '@deepseek-ai/dsh-memory-pressure'
 import type { SessionTitleSnapshot } from '@deepseek-ai/dsh-session-title'
 import type {
   SessionEventResultFilter,
@@ -86,6 +89,11 @@ export {
 export { assertSessionHeadersCompatible } from './sources.ts'
 export type { SessionObservation, SessionObservationOptions } from './observation.ts'
 
+/** Internal read granularity for checking a stored tail; it does not bound a page. */
+const STORED_HISTORY_TAIL_SCAN_EVENTS = 32
+/** Chunk size for streaming complete-prefix surface validation over a stored window. */
+const STORED_SURFACE_VALIDATION_CHUNK_EVENTS = 64
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     sessionQuery: SessionQueryEngine
@@ -133,7 +141,17 @@ export abstract class SessionQueryEngine extends Service {
       )
     }
     this._corpus = new SessionCorpus(ctx, persistedReadConcurrency)
-    this._observations = new SessionObservationReader(ctx, preparedSessionCacheSize)
+    this._observations = new SessionObservationReader(
+      ctx,
+      preparedSessionCacheSize,
+      () => ctx.get('memoryPressure')?.snapshot.level === 'soft',
+    )
+    ctx.on('memory-pressure/transition', (state) => {
+      if (state.level === 'soft') this._observations.evictUnpinned()
+    })
+    ctx.inject(['memoryPressure'], (pressureCtx) => {
+      if (pressureCtx.memoryPressure.snapshot.level === 'soft') this._observations.evictUnpinned()
+    })
   }
 
   /** Register the Session-list metadata projection for this service's lifetime. */
@@ -161,6 +179,114 @@ export abstract class SessionQueryEngine extends Service {
     options: SessionObservationOptions = {},
   ): Promise<SessionObservation> {
     return this._observations.read(sessionId, options)
+  }
+
+  /**
+   * Open a bounded read window over one cold Session when its backing
+   * persistence supports the capability and the stored log ends outside an
+   * open turn. A live Session, unsupported provider or representation, and an
+   * interrupted tail return `undefined`; callers keep the complete observation
+   * path for those cases and for absence, corruption, or projections. The
+   * window itself does not validate the complete surface; callers use
+   * {@link validateStoredHistorySurface} for pages that require cross-event proof.
+   * @param sessionId - logical Session identity.
+   * @param signal - optional cancellation for opening and the tail check.
+   * @returns a pinned history window, or `undefined` when bounded history is unavailable.
+   */
+  async openStoredHistoryWindow(
+    sessionId: SessionId,
+    signal?: AbortSignal,
+  ): Promise<SessionReadWindow | undefined> {
+    signal?.throwIfAborted()
+    if (this.ctx.sessions.get(sessionId) !== undefined) return undefined
+    const persistence = this.ctx.get('sessionPersistence')
+    if (persistence === undefined) return undefined
+    const window = await persistence.openReadWindow(sessionId, signal === undefined ? undefined : { signal })
+    signal?.throwIfAborted()
+    if (window === undefined) return undefined
+    try {
+      signal?.throwIfAborted()
+      if (this.ctx.sessions.get(sessionId) !== undefined
+        || !await this.isStoredHistoryTailBalanced(window, signal)) {
+        await window.close()
+        return undefined
+      }
+      signal?.throwIfAborted()
+      return window
+    } catch (error: unknown) {
+      try {
+        await window.close()
+      } catch (_closeFailed) {
+        // The window read or cancellation is the actionable cause; a close failure adds nothing.
+      }
+      throw error
+    }
+  }
+
+  /**
+   * Validate the complete surface of one pinned stored-history prefix by
+   * reading it in bounded chunks. The window remains owned by the caller; this
+   * method does not close it. Only the current surface and request headers are
+   * retained while older non-surface history is released.
+   * @param window - pinned window covering the stored prefix from seq 0.
+   * @param signal - optional cancellation.
+   * @throws when the stored range is unavailable, incomplete, or fails surface validation under the registered projections.
+   */
+  async validateStoredHistorySurface(
+    window: SessionReadWindow,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const validator = this.ctx.sessions.createStoredSurfaceValidator()
+    const total = window.eventCount
+    for (let offset = 0; offset < total; offset += STORED_SURFACE_VALIDATION_CHUNK_EVENTS) {
+      signal?.throwIfAborted()
+      const length = Math.min(STORED_SURFACE_VALIDATION_CHUNK_EVENTS, total - offset)
+      const page = await window.read(
+        offset,
+        length,
+        signal === undefined ? undefined : { signal },
+      )
+      if (page.events.length !== length) {
+        throw new SessionQueryError(
+          `stored session "${window.id}" surface validation read ${String(page.events.length)} events at seq ${String(offset)} where ${String(length)} were required`,
+          'SESSION_QUERY_PERSISTENCE_FAILED',
+        )
+      }
+      try {
+        for (const event of page.events) validator.validate(event)
+      } catch (error: unknown) {
+        throw new SessionQueryError(
+          `stored session "${window.id}" surface validation failed: ${error instanceof Error ? error.message : 'invalid surface transition'}`,
+          'SESSION_QUERY_INVALID_SURFACE',
+          { cause: error },
+        )
+      }
+    }
+  }
+
+  /** Whether reading backwards to the last turn boundary finds a closed turn. */
+  private async isStoredHistoryTailBalanced(
+    window: SessionReadWindow,
+    signal: AbortSignal | undefined,
+  ): Promise<boolean> {
+    let end: number = window.eventCount
+    while (end > 0) {
+      signal?.throwIfAborted()
+      const start = Math.max(0, end - STORED_HISTORY_TAIL_SCAN_EVENTS)
+      const page = await window.read(
+        start,
+        end - start,
+        signal === undefined ? undefined : { signal },
+      )
+      if (page.events.length !== end - start) return false
+      for (let index = page.events.length - 1; index >= 0; index -= 1) {
+        const event = page.events[index] as SessionEvent
+        if (event.type === 'turn/start') return false
+        if (event.type === 'turn/end') return true
+      }
+      end = start
+    }
+    return true
   }
 
   /**

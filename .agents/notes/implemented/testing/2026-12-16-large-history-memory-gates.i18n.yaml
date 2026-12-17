@@ -1,0 +1,25 @@
+# Bilingual-pair consistency record for 2026-12-16-large-history-memory-gates.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/testing/2026-12-16-large-history-memory-gates.md
+/agent-note-large-history-memory-gates:
+  en: 54ce31d8e680cf02
+  zh: 3c11129e2d707c8c
+/agent-note-large-history-memory-gates/problem:
+  en: 9fb05557f7040fd1
+  zh: 55b9ca02dc54e933
+/agent-note-large-history-memory-gates/decision:
+  en: 2ed0c908e0c26dde
+  zh: ced39f8c1db3a288
+/agent-note-large-history-memory-gates/decision/measurement:
+  en: 9340fe9583f08262
+  zh: 6c24fe89a3cee19f
+/agent-note-large-history-memory-gates/calibration:
+  en: a7914479edccbd0c
+  zh: d39288eb072e8481
+/agent-note-large-history-memory-gates/alternatives-considered:
+  en: 2ac18fe90b97f121
+  zh: e89f58aff17569a7
+/agent-note-large-history-memory-gates/consequences:
+  en: 09f5d47de24f66c0
+  zh: 201b9c8ea3614152

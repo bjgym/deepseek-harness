@@ -33,6 +33,7 @@ import type { ChatSnapshot } from './contract/snapshot.ts'
 import { EMPTY_CHAT_SNAPSHOT } from './contract/snapshot.ts'
 import { ApprovalCommand } from './chat/ApprovalCommand.tsx'
 import { sessionFilePath } from './file-path.ts'
+import { SummaryView } from './chat/SummaryView.tsx'
 import { ChatView } from './chat/ChatView.tsx'
 import { ChatFlow } from './chat/ChatFlow.tsx'
 import { registerChatNodeRenderers } from './chat/register-node-renderers.ts'
@@ -253,8 +254,15 @@ export function apply(ctx: Context): void {
     },
   }, ChatFlow))
 
-  ctx.slots.inject('conversation.view', () => {
-    const disposeView = ctx.slots.register({
+  ctx.slots.inject('conversation.view', function* () {
+    yield ctx.slots.register({
+      name: 'conversation.view',
+      id: 'summary',
+      order: -1,
+      label: () => t('view.summary'),
+      locale: NS,
+    }, SummaryView)
+    yield ctx.slots.register({
       name: 'conversation.view',
       id: 'chat',
       order: 0,
@@ -333,7 +341,6 @@ export function apply(ctx: Context): void {
         }
       },
     }, ChatView)
-    return disposeView
   })
   registerFenceLayers(ctx)
 

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Presión de memoria",
+    "description": "Supervisa el montón de V8 del host y anuncia transiciones de presión de memoria suave a otros servicios."
+  }
+}

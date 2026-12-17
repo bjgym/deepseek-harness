@@ -29,11 +29,11 @@ kind: "package-reference"
 
 ### 选择后端
 
-内置 profile 使用 [JSONL](../session-persistence-jsonl/README.zh.md) 后端，为每个会话存储一份仅追加的 `.jsonl.zstd` 日志。独立的 [SQLite 提供者](../session-persistence-sqlite/README.zh.md) 在数据库中保存逻辑事件，并在首次打开时导入现有 JSONL 历史。两个提供者暴露相同的服务和句柄方法。第三方后端可以直接实现该服务；必须遵守的[后端约定](#understand-the-implementation)见下文。
+内置 profile 使用 [JSONL](../session-persistence-jsonl/README.zh.md) 后端，为每个会话存储一份仅追加的 `.jsonl.zstd` 日志。独立的 [SQLite 提供者](../session-persistence-sqlite/README.zh.md) 在数据库中保存逻辑事件，并在首次打开时导入现有 JSONL 历史。两个提供者暴露相同的必需服务和句柄方法；有界历史窗口是额外的可选能力。第三方后端可以直接实现该服务；必须遵守的[后端约定](#understand-the-implementation)见下文。
 
 ### 服务提供什么
 
-挂载后端后，五个服务方法寻址已存储会话：
+挂载后端后，五个必需服务方法寻址已存储会话，另有可选的有界历史窗口可用于历史读取：
 
 ```text
 const handle = await ctx.sessionPersistence.create(header)     // store a new session, take write ownership
@@ -42,9 +42,12 @@ const reader = await ctx.sessionPersistence.open(id, 'read')   // observe withou
 const snap = await ctx.sessionPersistence.stat(id)             // header + revision (+ eventCount / sizeBytes) without a log read
 const all = await ctx.sessionPersistence.list()                // one snapshot per visible stored session
 await ctx.sessionPersistence.flush()                           // backend-wide durability barrier over every active write handle
+const window = await ctx.sessionPersistence.openReadWindow(id) // optional pinned history window
 ```
 
 服务级 `flush()` 排空每个活跃写句柄已路由的事件并把其会话实体化，效果与各句柄自己的 `flush` 完全相同；失败按会话聚合为一个 `AggregateError` 而不中途放弃清扫，清扫途中被关闭的句柄视同已 flush，因为 close 本身会持久排空。
+
+可选的 `openReadWindow(id, options?)` 能力返回固定在单个已存 header、继承 cut 与事件计数上的 `SessionReadWindow`；后端不能为该 Session 提供有界读取时返回 `undefined`。`read(offset, length)` 只物化请求范围，且绝不会观察到后续追加；它本身不执行完整前缀的 surface 验证，因此需要跨事件证明的调用方通过 surface validator 重放该窗口，或保留完整 observation 路径。存在活跃写入者时，固定的事件计数是打开时已存储的前缀；写入者已接受但尚未存储的事件不包括在内。SQLite provider 服务内联 Session（包括活跃写入者的已提交前缀），对已归档的 Session 返回 `undefined`。JSONL provider 服务当前格式、未 seeded、Zstandard 编码的日志（包括活跃写入者的已持久化前缀）；原始 JSONL、seeded 日志、历史 generation 与撕裂尾部返回 `undefined`。打开后的表示变化会使后续读取以 `SessionReadWindowUnavailableError` 拒绝。
 
 `create(header, { source, inheritedEventCount })` 持久保存完整的 fork 历史后才返回写句柄。`source.events` 从 seq 0 起：截至不包含末端位置的 `source.endSeq` 的父会话已存储前缀，其后是子会话事件；`header.isSeeded` 为 true 时，这些事件在 `inheritedEventCount` 处包含继承标记。共享前缀的后端要求父会话存在且至少持久化了 `endSeq` 个事件，并只写入其余部分；复制的后端写入全部事件。父会话后续追加不会改变子会话。来源字段和创建失败见 [`SessionPersistenceCreateOptions`](src/index.ts)。
 
@@ -154,6 +157,7 @@ seam 不添加提示词或 schema。恢复会将已存储的表层事件还原�
 - **无删除或保留接口**——剪枝已存储会话属于带外后端维护。
 - **`list()` 无分页且无过滤**——它返回每个已存储会话的快照；适合本地存储，大规模时无索引。
 - **合成 closer 是唯一崩溃方案**——恢复通过写句柄追加 `interruptedTurnClosers`；没有继续中断轮次而不先关闭它的部分轮次恢复。
+- **有界历史窗口是提供方可选且尚未完整实现的能力**——SQLite provider 服务内联 Session，而 JSONL 与已归档 SQLite Session 返回 `undefined`；调用方保留完整 observation 回退。
 
 <a id="dev-note"></a>
 ### 开发备注

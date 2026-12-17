@@ -7,10 +7,13 @@ import { join } from 'node:path'
 import { Context, FiberState } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { buildSessionHeader, checkSessionLog, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
-import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
-import { SESSION_DATA_CORRUPT, SESSION_DATA_READONLY, SESSION_DATA_SERVICE_UNAVAILABLE } from '@deepseek-ai/dsh-session-data'
-import type { SessionStateDefinition } from '@deepseek-ai/dsh-session-data'
-import SessionStore from '@deepseek-ai/dsh-session-store'
+import type { Session as SessionInterface, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import {
+  SESSION_DATA_CORRUPT, SESSION_DATA_READONLY, SESSION_DATA_SERVICE_UNAVAILABLE, SESSION_EVENT_UNAVAILABLE,
+  SESSION_STATE_HISTORY_UNAVAILABLE,
+} from '@deepseek-ai/dsh-session-data'
+import type { SessionData, SessionStateDefinition } from '@deepseek-ai/dsh-session-data'
+import SessionStore, { Session } from '@deepseek-ai/dsh-session-store'
 import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionHandle, SessionHandleReadResult } from '@deepseek-ai/dsh-session-persistence'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
@@ -30,6 +33,45 @@ function turn(seq: number, closed = true): SessionEvent[] {
   const start: SessionEvent = { type: 'turn/start', seq: SessionSeq(seq), time: seq, data: { turn: 1 } }
   if (!closed) return [start]
   return [start, { type: 'turn/end', seq: SessionSeq(seq + 1), time: seq + 1, data: { turn: 1, reason: { kind: 'completed' } } }]
+}
+
+type UserMessageEvent = SessionEvent<'user/message'>
+type UserMessageId = UserMessageEvent['data']['id']
+
+function userEvent(seq: number, text: string): UserMessageEvent {
+  return {
+    type: 'user/message',
+    seq: SessionSeq(seq),
+    time: seq,
+    data: {
+      role: 'user',
+      content: [{ type: 'text', text }],
+      source: { kind: 'user' },
+      id: brandString<UserMessageId>(`message-${seq}`),
+    },
+    surfaceOp: 'append',
+  }
+}
+
+function releaseBodies(data: SessionData, seqs: readonly SessionSeq[]): Promise<boolean> {
+  if (!(data instanceof PersistedSessionData)) throw new Error('expected persisted SessionData')
+  return data.releaseEvents(seqs)
+}
+
+async function releaseSession(session: SessionInterface, seqs: readonly SessionSeq[]): Promise<boolean> {
+  if (session.releaseRetiredEvents === undefined) throw new Error('expected Session.releaseRetiredEvents')
+  return await session.releaseRetiredEvents(seqs)
+}
+
+function replacedUsers(): [UserMessageEvent, UserMessageEvent] {
+  return [
+    userEvent(0, 'source'),
+    {
+      ...userEvent(1, 'replacement'),
+      surfaceOp: { op: 'replace', startSeq: SessionSeq(0), endSeq: SessionSeq(0) },
+      sourceEventSeqs: [SessionSeq(0)],
+    },
+  ]
 }
 
 interface StubHandle extends SessionHandle {
@@ -599,6 +641,119 @@ describe('fork', () => {
 })
 
 describe('with the JSONL backend', () => {
+  it('keeps current surface reads working after shadowed bodies move to storage', async () => {
+    const { ctx, data } = await service()
+    await ctx.plugin(JsonlPersistence, { root: await jsonlRoot(), compression: 'zstd' })
+    const [source, replacement] = replacedUsers()
+    const created = await data.create(buildSessionHeader(id('session-after-release')), {
+      seed: [source, replacement],
+    })
+    await created.flush()
+    const session = Session.fromData(created, { mode: 'restore' })
+    expect(session.surface.nodes).toEqual([SessionSeq(1)])
+
+    await expect(releaseBodies(created, [SessionSeq(0)])).resolves.toBe(true)
+    expect(() => session.eventAt(SessionSeq(0))).toThrow(expect.objectContaining({ code: SESSION_EVENT_UNAVAILABLE }))
+    expect(() => session.snapshotEvents()).toThrow(expect.objectContaining({ code: SESSION_EVENT_UNAVAILABLE }))
+    expect(() => Session.fromData(created, { mode: 'restore' }))
+      .toThrow(expect.objectContaining({ code: SESSION_EVENT_UNAVAILABLE }))
+    await expect(session.readEvents(SessionLogOffset(0), SessionLogOffset(1)))
+      .resolves.toEqual([source])
+    expect(session.deriveMessages().map(message => message.content)).toEqual([replacement.data.content])
+
+    const latest = userEvent(2, 'latest')
+    session.append('user/message', latest.data, { surfaceOp: 'append' })
+    expect(session.deriveMessages().map(message => message.content))
+      .toEqual([replacement.data.content, latest.data.content])
+    const child = await created.fork(id('fork-after-release'), { at: SessionSeq(1) })
+    expect(child.snapshotEvents().slice(0, 2).map(event => event.seq)).toEqual([SessionSeq(0), SessionSeq(1)])
+    await child.close()
+    await created.close()
+  })
+
+  it('reports late state registrations unavailable after released history', async () => {
+    const { ctx, data } = await service()
+    await ctx.plugin(JsonlPersistence, { root: await jsonlRoot(), compression: 'zstd' })
+    const created = await data.create(buildSessionHeader(id('state-after-release')), { seed: [] })
+    const session = ctx.sessions.prepare(created, { mode: 'create' })
+    await created.flush()
+    const detach = ctx.sessions.enter(session)
+    ctx.sessions.announce(session)
+    const [source, replacement] = replacedUsers()
+    session.append('user/message', source.data, { surfaceOp: 'append' })
+    session.append('user/message', replacement.data, {
+      surfaceOp: { op: 'replace', startSeq: SessionSeq(0), endSeq: SessionSeq(0) },
+      sourceEventSeqs: [SessionSeq(0)],
+    })
+    await ctx.sessions.flush(session)
+    expect(created.allEventsResident).toBe(true)
+    await expect(releaseSession(session, [SessionSeq(1)])).resolves.toBe(false)
+    await expect(releaseSession(session, [SessionSeq(99)])).resolves.toBe(false)
+    expect(created.allEventsResident).toBe(true)
+    await expect(releaseSession(session, [SessionSeq(0)])).resolves.toBe(true)
+    expect(created.allEventsResident).toBe(false)
+    expect(created.readonlyView().allEventsResident).toBe(false)
+
+    await data.register({ key: 'lateProjection', init: () => 0, apply: (state: number) => state + 1 })
+    const latest = userEvent(2, 'latest')
+    session.append('user/message', latest.data, { surfaceOp: 'append' })
+
+    const state = created.getState('lateProjection')
+    expect(state?.meta.error).toBe(true)
+    expect(state?.error).toMatchObject({ code: SESSION_STATE_HISTORY_UNAVAILABLE })
+    detach()
+    await created.close()
+  })
+
+  it('releases durable bodies and restores released ranges from storage, including after close', async () => {
+    const { ctx, data } = await service()
+    await ctx.plugin(JsonlPersistence, { root: await jsonlRoot(), compression: 'zstd' })
+    const created = await data.create(buildSessionHeader(id('release-durable')), {
+      seed: [...turn(0), ...turn(2)],
+    })
+    await created.flush()
+    const view = created.readonlyView()
+    const original = created.snapshotEvents()
+
+    await expect(releaseBodies(created, [SessionSeq(0), SessionSeq(2)])).resolves.toBe(true)
+    expect(() => created.eventAt(SessionSeq(0))).toThrow(expect.objectContaining({ code: SESSION_EVENT_UNAVAILABLE }))
+    expect(() => created.snapshotEvents()).toThrow(expect.objectContaining({ code: SESSION_EVENT_UNAVAILABLE }))
+
+    const activeRead = await created.readEvents(SessionLogOffset(0), SessionLogOffset(4))
+    expect(activeRead).toEqual(original)
+    expect(activeRead[1]).toBe(original[1])
+    await created.close()
+    await expect(view.readEvents()).resolves.toEqual(original)
+  })
+
+  it('keeps bodies resident until the stored prefix covers them', async () => {
+    const { ctx, data } = await service()
+    await ctx.plugin(JsonlPersistence, { root: await jsonlRoot(), compression: 'zstd' })
+    const created = await data.create(buildSessionHeader(id('release-not-durable')), { seed: turn(0) })
+
+    await expect(releaseBodies(created, [SessionSeq(0)])).resolves.toBe(false)
+    expect(created.eventAt(SessionSeq(0))?.type).toBe('turn/start')
+    await created.flush()
+    await expect(releaseBodies(created, [SessionSeq(0)])).resolves.toBe(true)
+    await expect(created.readEvents(SessionLogOffset(0), SessionLogOffset(1))).resolves.toHaveLength(1)
+    created.append(turn(2))
+    await expect(created.readEvents()).resolves.toMatchObject([
+      { seq: 0 }, { seq: 1 }, { seq: 2 }, { seq: 3 },
+    ])
+    await created.close()
+  })
+
+  it('keeps bodies resident when bounded storage reads are unavailable', async () => {
+    const { ctx, data } = await service()
+    await ctx.plugin(JsonlPersistence, { root: await jsonlRoot(), compression: 'none' })
+    const created = await data.create(buildSessionHeader(id('release-unsupported')), { seed: turn(0) })
+    await created.flush()
+
+    await expect(releaseBodies(created, [SessionSeq(0)])).resolves.toBe(false)
+    expect(created.eventAt(SessionSeq(0))?.type).toBe('turn/start')
+    await created.close()
+  })
+
   it('releases the write handle on close so the Session reopens for writing, while views stay readable', async () => {
     const { ctx, data } = await service()
     await ctx.plugin(JsonlPersistence, { root: await jsonlRoot(), compression: 'none' })

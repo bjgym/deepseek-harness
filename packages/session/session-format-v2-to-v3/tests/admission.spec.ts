@@ -25,6 +25,12 @@ function native(input: readonly SessionFormatEvent[]) {
 }
 
 describe('durable V3 admission failures', () => {
+  it('decodes one indexed V3 row without a prefix and rejects a sequence mismatch', () => {
+    const indexed = { ...event('turn/start', { turn: 1 }), seq: 5 }
+    expect(releasedV3SessionFormatCodec.decodeRowAt(indexed, 5)).toEqual(indexed)
+    expect(() => releasedV3SessionFormatCodec.decodeRowAt(indexed, 4)).toThrow(/seq/)
+  })
+
   it.each([
     event('step/start', null),
     event('step/start', { turn: 1 }),
