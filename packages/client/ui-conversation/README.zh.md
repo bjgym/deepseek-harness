@@ -250,6 +250,7 @@ selector 必须是 owner currency 的纯函数。非 null 返回值作为 `match
 <a id="known-limitations-and-deferred-work"></a>
 
 - **只有已注册的 View 可以渲染**——除已注册的配置默认 View、`summary`、`chat` 偏好外，shell 刻意不提供隐式 fallback。View 可以不注册 Conversation target builder 而直接读取 Session projection；默认 Summary View 就是这种 View。
+- **拥有两个或以上 View 的已开始 Session 始终显示视图行**——Summary 与 Chat 一起注册，因此单视图紧凑 header（没有 tab 行）只适用于只注册一个 View 的部署；coding view 会增加 Trajectory 与代码差异。
 - **Factory occurrence 继承渲染位置的 Session**——`conversation.content` 不接受独立寻址的 Session；该能力需要单独的 Session provider。
 - **手动继续使用固定产品白名单**——支持的失败码独立于提供方可配置的 `retryableCodes`；修改自动重试策略不会扩展或缩小此操作的范围。即使默认策略不重试 `STREAM_CLOSED`，用户仍可明确发起新轮次。该错误码也可能表示协议违规，因此再次请求不保证能够恢复。
 - **composer 内的毛玻璃只在 Chromium 中验证过**——docked composer 设置 `will-change: transform` 后，Chromium 中后代的 `backdrop-filter` 仍会采样背后的 transcript；WebKit 中的表现尚未验证。

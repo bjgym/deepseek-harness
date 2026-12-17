@@ -250,6 +250,7 @@ Serialization of the empty retry message depends on the adapter. Prefix reuse de
 <a id="known-limitations-and-deferred-work"></a>
 
 - **Only registered Views can render** — the shell deliberately has no implicit fallback beyond the registered configured default View, then `summary`, then `chat`. A View may read a Session projection without a Conversation target builder; the default Summary View does.
+- **An engaged Session with two or more Views always shows the view row** — Summary and Chat are registered together, so the compact single-View header (no tab row) applies only when a deployment registers one View; the coding view adds Trajectory and code diffs.
 - **Factory occurrences inherit their render-position Session** — `conversation.content` does not accept an independently addressed Session; that requires a separate Session-provider capability.
 - **Manual continuation uses a fixed product allowlist** — the supported failure codes are independent of the provider's configurable `retryableCodes`; changing automatic retry policy does not expand or reduce this action. `STREAM_CLOSED` permits an explicit new user turn even when the default policy does not retry it. That code can also identify a protocol violation, so another request is not guaranteed to recover.
 - **Composer backdrop blur is verified only in Chromium** — with `will-change: transform` on the docked composer, descendant `backdrop-filter` still samples the transcript in Chromium; WebKit behavior has not been verified.

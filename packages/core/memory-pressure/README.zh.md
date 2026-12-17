@@ -75,7 +75,7 @@ kind: "package-reference"
 <a id="further-exploration"></a>
 ## 进一步探索
 
-- [工作集 Session 内存](../../../.agents/notes/proposed/architecture/2026-12-16-working-set-session-memory.zh.md)——宿主为什么通告压力，而把驱逐决策留给资源拥有者。
+- [工作集 Session 内存](../../../.agents/notes/implemented/architecture/2026-12-16-working-set-session-memory.zh.md)——宿主为什么通告压力，而把驱逐决策留给资源拥有者。
 - [Session Query 观察缓存](../../session-query/session-query/README.zh.md#observation-cache)——已准备观察的驱逐消费方。
 - [基础 bundle](../../bundle/base/README.zh.md)——挂载此监控器的随附组合。
 

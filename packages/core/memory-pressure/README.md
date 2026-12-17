@@ -75,7 +75,7 @@ The sampler reads `process.memoryUsage().heapUsed` and `v8.getHeapStatistics().h
 <a id="further-exploration"></a>
 ## Further Exploration
 
-- [Working-set Session memory](../../../.agents/notes/proposed/architecture/2026-12-16-working-set-session-memory.md) — why the Host signals pressure and leaves eviction decisions with resource owners.
+- [Working-set Session memory](../../../.agents/notes/implemented/architecture/2026-12-16-working-set-session-memory.md) — why the Host signals pressure and leaves eviction decisions with resource owners.
 - [Session Query observation cache](../../session-query/session-query/README.md#observation-cache) — the prepared-observation eviction consumer.
 - [Base bundle](../../bundle/base/README.md) — the shipped composition that mounts this monitor.
 

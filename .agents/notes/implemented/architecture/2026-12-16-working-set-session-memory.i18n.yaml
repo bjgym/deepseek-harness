@@ -1,0 +1,40 @@
+# Bilingual-pair consistency record for 2026-12-16-working-set-session-memory.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-12-16-working-set-session-memory.md
+/agent-note-working-set-session-memory-for-durable-history:
+  en: 8990bd39993503a3
+  zh: e1c704fe2e68d057
+/agent-note-working-set-session-memory-for-durable-history/problem:
+  en: 945f9e0f0079f84d
+  zh: 297dacde65032a52
+/agent-note-working-set-session-memory-for-durable-history/decision:
+  en: 7014dc41c62e9bf7
+  zh: e90580d5009cc140
+/agent-note-working-set-session-memory-for-durable-history/decision/storage-backed-session-data-and-release:
+  en: 8141b8ee61261731
+  zh: 55c0012ba3795a03
+/agent-note-working-set-session-memory-for-durable-history/decision/bounded-stored-history-reads:
+  en: 50100c357d7384cc
+  zh: 40773c9a4b3f095f
+/agent-note-working-set-session-memory-for-durable-history/decision/soft-memory-pressure:
+  en: 1fd2eb9c92b373e6
+  zh: e5fff877d5d6e88f
+/agent-note-working-set-session-memory-for-durable-history/decision/summary-first-web-view:
+  en: e5423499761fb412
+  zh: 690a99854599deda
+/agent-note-working-set-session-memory-for-durable-history/verification:
+  en: 0c72aa50524efa03
+  zh: 96b5f3649b118a15
+/agent-note-working-set-session-memory-for-durable-history/alternatives-considered:
+  en: 952b9b92ea3a1e4a
+  zh: 7e3dfbcb6119a11b
+/agent-note-working-set-session-memory-for-durable-history/deferred:
+  en: c835ba6c3e363d5c
+  zh: 2ef34db845783430
+/agent-note-working-set-session-memory-for-durable-history/consequences:
+  en: a355a7a6523ac23b
+  zh: 99c662cc12b5a0da
+/agent-note-working-set-session-memory-for-durable-history/related:
+  en: 66ea9b209a71b594
+  zh: 46a4f0a25fa764f9

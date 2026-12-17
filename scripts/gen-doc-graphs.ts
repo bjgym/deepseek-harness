@@ -765,6 +765,14 @@ const SERVICE_ROLES: ServiceRole[] = [
     note: 'Owns WorkspaceId-branded records over the domain facility; stable sessionIds accounts drive Host RPC and GUI projections.',
   },
   {
+    key: 'memoryPressure',
+    pkg: 'memory-pressure',
+    title: 'Host heap pressure signal',
+    mode: 'service',
+    consumers: ['api-gateway', 'session-query'],
+    note: 'Samples Host V8 heap usage against its configured limit and announces soft-pressure transitions; Gateway pauses stream source production and SessionQuery evicts unpinned observations until pressure clears.',
+  },
+  {
     key: 'sessionQuery',
     pkg: 'session-query',
     title: 'Session reads, traces, filters, and search',

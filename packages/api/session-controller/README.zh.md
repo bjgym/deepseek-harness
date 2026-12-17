@@ -136,6 +136,7 @@ Blockquote 作为普通 prompt 文本传递，不携带 quote 元数据。本地
 - 单个摘要、查询提供方自身的枚举、最终排序和响应序列化都可能超出列表时间片目标；它不是 Host 延迟的硬上限。
 - 图片字节上限不校验解码后的尺寸或像素数。
 - `historyPageBytes` 是软页预算。单条记录或以 append 方式追加消息的 source 组自身超出预算时仍整条返回；replacement 消息的 `sourceEventSeqs` 列表不构成同一页组；follow 的固定字段（header、projections 与 assistant stream 基线）不拆分。
+- 摘要优先打开仍加载一个有界原始历史页，Follow opening 为精确 projection baseline 获取完整 observation；省略原始 conversation facet 同时保留实时输出的打开模式仍延期。
 - follow 恢复失败会对调用方可见，而不会无限重试。
 - 浏览器原始字节上传使用一次不带断点续传偏移的流式 HTTP 请求；重试会从第零字节重新传输整个文件。
 - Fork 标题递增会在 Host 规范化候选标题之前，先将其与客户端列表比较：同一来源的并发 Fork，或被 Host 按字节上限截断的标题，仍可能产生重复标题。

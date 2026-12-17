@@ -32,4 +32,4 @@ Status: implemented
 - 专用基准（`session-open/large-event/first-history-encoded`）构建一个 25 轮、6,550 个事件、完整历史约 38.6 MB 的 Session；在 128 MB old-space 限制下，有界路径返回 12 条记录并编码出 3.09 MB 快照。既有的必需 session-open 预算仍然通过。
 - 对八个大型已录制 Session 的首次 follow opening 实测：未修复构建总计发送 141.8 MB，最大单帧 43.3 MB；修复后总计 31.7 MB，最大单帧 4.19 MB，且分页读取的 9,990 事件 Session 无缺口地返回了全部事件。若把 replacement 消息的 `sourceEventSeqs` 列表当作 source 组，会在一个已录制 Session 上返回 51.6 MB 的页；回归测试固定了这一截断。
 - 在同一个 mux 连接上并发八个 Session follow 流并暂停 Client 读取时，未修复构建在 768 MB 堆限制（同一已录制 Session 的八个 opening）与 1,024 MB 限制（八个不同已录制 Session）下都因 JavaScript 堆 OOM 中止；修复后的构建在相同限制下均完成。
-- 窗口化存储读取以及取消活跃日志的完整常驻仍是后续架构工作；见[工作集 Session 内存提案](../../proposed/architecture/2026-12-16-working-set-session-memory.zh.md)。control 流基线和 Gateway 的其他 producer 不在本次字节预算范围内。
+- 窗口化存储读取以及取消活跃日志的完整常驻由[工作集 Session 内存决策](../architecture/2026-12-16-working-set-session-memory.zh.md)负责。control 流基线和 Gateway 的其他 producer 不在本次字节预算范围内。
