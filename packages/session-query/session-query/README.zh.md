@@ -127,7 +127,7 @@ kind: "package-reference"
 
 ### 有界历史窗口
 
-`openStoredHistoryWindow(id, signal?)` 仅对冷 Session 转发到持久化后端可选的 `openReadWindow` 能力，然后重新确认该 Session 仍未变为实时，且其已存尾部结束于未打开的轮次之外。实时 Session、缺失或不支持的后端、不支持的表示，或中断尾部会返回 `undefined`；调用方对这些情况，以及缺失、损坏或投影，保留完整的 `observeSession` 路径。返回的 `SessionReadWindow` 固定其 header、继承 cut 与已存事件计数，并且只加载从它请求的范围。当历史页选中需要跨事件 surface 证明的记录时，`validateStoredHistorySurface(window, signal?)` 会在已注册的消息投影下重放该窗口的完整固定前缀，同时只保留当前 surface 与请求头；拒绝时调用方会回退到完整 observation 路径。
+`openStoredHistoryWindow(id, signal?)` 仅对冷 Session 转发到持久化后端可选的 `openReadWindow` 能力，然后重新确认该 Session 仍未变为实时，且其已存尾部结束于未打开的轮次之外。实时 Session、缺失或不支持的后端、不支持的表示，或中断尾部会返回 `undefined`；调用方对这些情况，以及缺失、损坏或投影，保留完整的 `observeSession` 路径。返回的 `SessionReadWindow` 固定其 header、继承 cut 与已存事件计数，并且只加载从它请求的范围。当历史页选中需要跨事件 surface 证明的记录时，`validateStoredHistorySurface(window, signal?)` 会在已注册的消息投影下重放该窗口的完整固定前缀。它的第一遍只保留不含消息内容的 surface 外壳与请求头；如果前缀包含已注册的消息投影事件，就以完整 surface 事件体重新开始，让投影读取已存载荷。拒绝时调用方会回退到完整 observation 路径。
 
 ### 读取与追踪
 

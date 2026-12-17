@@ -14,7 +14,7 @@ import {
   type SessionId,
   type SessionSeq as SessionSeqType,
 } from '@deepseek-ai/dsh-session'
-import { validateSessionLog } from '@deepseek-ai/dsh-session-store'
+import { createStoredSurfaceValidator, validateSessionLog } from '@deepseek-ai/dsh-session-store'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type { SessionReadWindow } from '@deepseek-ai/dsh-session-persistence'
 import { foldSessionTitle } from '@deepseek-ai/dsh-session-title'
@@ -236,8 +236,32 @@ export abstract class SessionQueryEngine extends Service {
     window: SessionReadWindow,
     signal?: AbortSignal,
   ): Promise<void> {
-    const validator = this.ctx.sessions.createStoredSurfaceValidator()
     const total = window.eventCount
+    const projectionTypes = new Set(this.ctx.sessions.messageProjections.map(projection => projection.type))
+    if (await this.validateStoredSurface(window, total, signal, projectionTypes, true)) return
+    await this.validateStoredSurface(window, total, signal, projectionTypes, false)
+  }
+
+  /**
+   * Validate one stored prefix in bounded chunks.
+   * @param window - pinned stored-history window.
+   * @param total - number of stored events to validate.
+   * @param signal - optional cancellation.
+   * @param projectionTypes - registered message-projection event types.
+   * @param compact - retain content-free surface shells and stop before a projection event.
+   * @returns true when the complete prefix passed; false when compact mode reached a projection event.
+   */
+  private async validateStoredSurface(
+    window: SessionReadWindow,
+    total: number,
+    signal: AbortSignal | undefined,
+    projectionTypes: ReadonlySet<string>,
+    compact: boolean,
+  ): Promise<boolean> {
+    const validator = createStoredSurfaceValidator(
+      this.ctx.sessions.messageProjections,
+      compact ? { compactSurfaceBodies: true } : undefined,
+    )
     for (let offset = 0; offset < total; offset += STORED_SURFACE_VALIDATION_CHUNK_EVENTS) {
       signal?.throwIfAborted()
       const length = Math.min(STORED_SURFACE_VALIDATION_CHUNK_EVENTS, total - offset)
@@ -253,7 +277,10 @@ export abstract class SessionQueryEngine extends Service {
         )
       }
       try {
-        for (const event of page.events) validator.validate(event)
+        for (const event of page.events) {
+          if (compact && projectionTypes.has(event.type)) return false
+          validator.validate(event)
+        }
       } catch (error: unknown) {
         throw new SessionQueryError(
           `stored session "${window.id}" surface validation failed: ${error instanceof Error ? error.message : 'invalid surface transition'}`,
@@ -262,6 +289,7 @@ export abstract class SessionQueryEngine extends Service {
         )
       }
     }
+    return true
   }
 
   /** Whether reading backwards to the last turn boundary finds a closed turn. */

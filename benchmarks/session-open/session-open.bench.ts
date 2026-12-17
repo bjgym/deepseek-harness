@@ -81,6 +81,11 @@ const COLD_OPEN_CASE: BenchmarkCase = {
   measures: 'Opening and activating the 100-turn large-event Session through SessionQuery observation plus Agent resume while the observation stays leased, under a 256 MB old-space limit.',
   affects: 'Opening a long stored Session from the Session list in the Web client.',
 }
+const COMPACTED_PAGES_CASE: BenchmarkCase = {
+  id: 'session-open/large-event/compacted-all-history-pages',
+  measures: 'Walking every history page of the 100-turn large-event Session after a committed surface replacement and retired-body release, under a 128 MB old-space limit.',
+  affects: 'Scrolling back through the history of a long compacted Session in the Web client.',
+}
 
 const SOURCE_GENERATION_BY_ACCESS = {
   'first-open': 'released-v0',
@@ -843,5 +848,32 @@ describe('large-history memory gates', () => {
     }))
     recordPeakMemory(COLD_OPEN_CASE, { peakRssMb: report.afterGc.peakRssMb })
     expect(report.events).toBeGreaterThan(0)
+  })
+
+  it('walks every history page of a compacted large Session under the constrained heap', async () => {
+    if (largeSource === undefined) throw new Error('large-event current-format Session source is not prepared')
+    const root = await copyCurrent(largeSource)
+    const compacted = requireReport(await runWorker(root, 'surface-release', undefined, 120_000), 'surface-release')
+    if (!compacted.released) throw new Error('compacted page-walk source was not released')
+    const report = requireReport(
+      await runWorker(root, 'history-pages', CONSTRAINED_HEAP_MB, 120_000),
+      'history-pages',
+      CONSTRAINED_HEAP_MB,
+    )
+    console.log(JSON.stringify({
+      benchmark: COMPACTED_PAGES_CASE.id,
+      workload: {
+        ...HISTORY_PAGES_SHAPE,
+        events: largeSource.facts.events,
+        logicalBytes: largeSource.facts.logicalBytes,
+        compressedBytes: largeSource.facts.compressedBytes,
+      },
+      heapLimitMb: CONSTRAINED_HEAP_MB,
+      replacementEvents: compacted.events,
+      report,
+    }))
+    recordPeakMemory(COMPACTED_PAGES_CASE, { peakRssMb: report.afterGc.peakRssMb })
+    expect(report.pages).toBeGreaterThan(1)
+    expect(report.records).toBe(compacted.events)
   })
 })

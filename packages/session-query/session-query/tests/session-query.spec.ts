@@ -7,7 +7,9 @@ import { SessionLogOffset, SessionSeq, SESSION_FORMAT_VERSION, type SessionId } 
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import type { SessionEvent, SessionHeader, SessionId as SessionIdType } from '@deepseek-ai/dsh-session'
+import type {
+  SessionEvent, SessionHeader, SessionId as SessionIdType, SessionMessageProjection,
+} from '@deepseek-ai/dsh-session'
 import SessionPersistence, {
   SessionHandleClosedError,
   SessionPersistenceCorruptionError,
@@ -36,6 +38,12 @@ import { TestSessionQueryEngine } from './test-service.ts'
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     'test': { kind: 'test' } & ContextFormed
+  }
+}
+
+declare module '@deepseek-ai/dsh-session/types' {
+  interface SessionEventMap {
+    'test/compact-projection': { seq: SessionSeq }
   }
 }
 
@@ -1463,6 +1471,57 @@ describe('stored history windows', () => {
       await expect(ctx.sessionQuery.validateStoredHistorySurface(window))
         .rejects.toMatchObject({ code: 'SESSION_QUERY_INVALID_SURFACE' })
       await window.close()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('restarts stored surface validation with full bodies for a message projection', async () => {
+    const stored = header('stored-window-projection')
+    const seen: string[] = []
+    const projection: SessionMessageProjection<'test/compact-projection'> = {
+      type: 'test/compact-projection',
+      project: (_event, context) => {
+        const source = context.eventAt(SessionSeq(0))
+        if (source?.type === 'user/message') {
+          seen.push(source.data.content
+            .filter(block => block.type === 'text')
+            .map(block => block.type === 'text' ? block.text : '')
+            .join(''))
+        }
+        return new Map()
+      },
+    }
+    TestPersistence.reset([{
+      meta: stored,
+      events: [
+        {
+          type: 'user/message',
+          seq: SessionSeq(0),
+          time: 1,
+          data: createUserMessage({
+            content: [{ type: 'text', text: 'projection source body' }],
+            source: { kind: 'user' },
+          }),
+          surfaceOp: 'append',
+        },
+        {
+          type: 'test/compact-projection',
+          seq: SessionSeq(1),
+          time: 2,
+          data: { seq: SessionSeq(0) },
+        },
+      ],
+    }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    try {
+      ctx.sessions.registerMessageProjection(projection)
+      const window = await ctx.sessionQuery.openStoredHistoryWindow(stored.id)
+      if (window === undefined) throw new Error('expected a stored history window')
+      await expect(ctx.sessionQuery.validateStoredHistorySurface(window)).resolves.toBeUndefined()
+      await window.close()
+      expect(seen).toEqual(['projection source body'])
     } finally {
       await ctx.fiber.dispose()
     }

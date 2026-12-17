@@ -4,8 +4,8 @@ import { fixtureRestored, fixtureSession } from './fixtures.ts'
 /** Session-log validation, header construction, and inherited-marker rules shared with Session construction. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { createDeveloperMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { ToolSchema } from '@deepseek-ai/dsh-llm'
+import { createDeveloperMessage, createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { ToolCallId, ToolSchema } from '@deepseek-ai/dsh-llm'
 import {
   buildSessionHeader, needsInheritedSeedMarker, SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq,
 } from '@deepseek-ai/dsh-session'
@@ -247,6 +247,87 @@ describe('createStoredSurfaceValidator', () => {
     }).not.toThrow()
     expect(seen).toHaveLength(1)
     expect(seen[0]?.type).toBe('user/message')
+  })
+
+  it('validates replacements and tool-result rewrites with compact surface bodies', () => {
+    const callId = brandString<ToolCallId>('compact-call')
+    const originalMessage = createToolResultMessage({
+      callId,
+      content: [{ type: 'text', text: 'original result' }],
+      isError: false,
+    })
+    const rewrittenMessage = { ...originalMessage, content: [{ type: 'text' as const, text: 'rewritten result' }] }
+    const original: SessionEvent<'tool/result'> = {
+      type: 'tool/result',
+      seq: SessionSeq(1),
+      time: 1,
+      data: { turn: 1, step: 1, message: originalMessage },
+      surfaceOp: 'append',
+    }
+    const rewritten: SessionEvent<'tool/result'> = {
+      type: 'tool/result',
+      seq: SessionSeq(2),
+      time: 2,
+      data: { turn: 1, step: 1, message: rewrittenMessage },
+      surfaceOp: { op: 'replace', startSeq: SessionSeq(1), endSeq: SessionSeq(1) },
+      sourceEventSeqs: [SessionSeq(1)],
+    }
+    const validator = createStoredSurfaceValidator([], { compactSurfaceBodies: true })
+    expect(() => {
+      validator.validate(user(0, 'source'))
+      validator.validate(original)
+      validator.validate(rewritten)
+    }).not.toThrow()
+
+    const invalidRewrite = createStoredSurfaceValidator([], { compactSurfaceBodies: true })
+    invalidRewrite.validate(user(0, 'source'))
+    invalidRewrite.validate(original)
+    const changedMessage = { ...rewrittenMessage, toolCallId: brandString<ToolCallId>('other-call') }
+    expect(() => {
+      invalidRewrite.validate({
+        ...rewritten,
+        data: { turn: 1, step: 1, message: changedMessage },
+      })
+    }).toThrow('tool/result surface replacement may change only content')
+
+    const head = createStoredSurfaceValidator([], { compactSurfaceBodies: true })
+    head.validate({
+      type: 'system/message',
+      seq: SessionSeq(0),
+      time: 0,
+      data: { turn: 1, step: 1, message: createSystemMessage('system head') },
+      surfaceOp: 'append',
+    })
+    head.validate(user(1, 'following user'))
+    expect(() => {
+      head.validate({
+        ...user(2, 'replacement'),
+        surfaceOp: { op: 'replace', startSeq: SessionSeq(0), endSeq: SessionSeq(1) },
+        sourceEventSeqs: [SessionSeq(0), SessionSeq(1)],
+      })
+    }).toThrow('node 0 holds the system prompt')
+  })
+
+  it('rejects a projection event from a compact validator before interpreting it', () => {
+    const seen: Array<SessionEvent | undefined> = []
+    const projection: SessionMessageProjection<'test/session-log-project'> = {
+      type: 'test/session-log-project',
+      project: (_event, context) => {
+        seen.push(context.eventAt(SessionSeq(0)))
+        return new Map()
+      },
+    }
+    const validator = createStoredSurfaceValidator([projection], { compactSurfaceBodies: true })
+    validator.validate(user(0, 'current'))
+    expect(() => {
+      validator.validate({
+        type: 'test/session-log-project',
+        seq: SessionSeq(1),
+        time: 1,
+        data: { seq: SessionSeq(0) },
+      })
+    }).toThrow('compact stored surface validation requires full bodies for message projection event "test/session-log-project"')
+    expect(seen).toHaveLength(0)
   })
 })
 

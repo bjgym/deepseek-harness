@@ -65,6 +65,29 @@ function createFoldState(): SurfaceFoldState {
   return { nodes: [], replaceGeneration: 0, contentGeneration: 0, projectedMessages: new Map(), projections: new Set() }
 }
 
+/**
+ * Retain the fields built-in surface checks read while dropping message
+ * payloads that only message projections inspect.
+ * @param event - accepted surface event.
+ * @returns a content-free event safe for metadata-only retention.
+ */
+function compactSurfaceEvent(event: SessionEvent): SessionEvent {
+  switch (event.type) {
+    case 'user/message':
+      return { ...event, data: { ...event.data, content: [] } }
+    case 'assistant/message':
+      return { ...event, data: { ...event.data, stream: [], message: { ...event.data.message, content: [] } } }
+    case 'system/message':
+      return { ...event, data: { ...event.data, message: { ...event.data.message, content: [] } } }
+    case 'developer/message':
+      return { ...event, data: { ...event.data, message: { ...event.data.message, content: [] } } }
+    case 'tool/result':
+      return { ...event, data: { ...event.data, message: { ...event.data.message, content: [] } } }
+    default:
+      return event
+  }
+}
+
 /** Resolve tool additions against their immutable historical request header. */
 function assertDeveloperHeader(
   event: SessionEvent,
@@ -310,20 +333,41 @@ export function foldSurface(events: readonly SessionEvent[], projections: readon
 }
 
 /**
+ * Retention options for compact stored-surface validation.
+ */
+export interface StoredSurfaceValidatorOptions {
+  /**
+   * Retain only content-free message shells and the metadata built-in surface
+   * checks read. A compact validator rejects a message-projection event before
+   * interpreting it; callers restart with full bodies so projections observe
+   * the stored payload unchanged.
+   */
+  readonly compactSurfaceBodies?: boolean
+}
+
+/**
  * Incremental surface validator for a complete log read in bounded chunks.
- * It retains only the current surface event bodies and request headers; older
- * non-surface history is dropped after validation.
+ * It retains request headers and the current surface metadata; full mode keeps
+ * event bodies, while compact mode keeps content-free shells that satisfy
+ * built-in transition checks and rejects projection events for a full restart.
  */
 export class StreamingSurfaceValidator {
   private readonly state = createFoldState()
   private readonly surfaceEvents = new Map<SessionSeq, SessionEvent>()
   private readonly headers = new Map<SessionSeq, SessionEvent>()
   private nextSeq = 0
+  private readonly compact: boolean
 
   /**
    * @param projections - message definitions required by the stored log.
+   * @param options - retention mode; compact validators reject projection events before interpreting them.
    */
-  constructor(private readonly projections: readonly SessionMessageProjection[] = []) {}
+  constructor(
+    private readonly projections: readonly SessionMessageProjection[] = [],
+    options?: StoredSurfaceValidatorOptions,
+  ) {
+    this.compact = options?.compactSurfaceBodies === true
+  }
 
   /**
    * Validate one event at the next sequence and advance the retained surface.
@@ -331,6 +375,9 @@ export class StreamingSurfaceValidator {
    * @throws when the sequence, surface metadata, missing message projection, or replacement rules fail.
    */
   validate(event: SessionEvent): void {
+    if (this.compact && this.projections.some(item => item.type === event.type)) {
+      throw new Error(`compact stored surface validation requires full bodies for message projection event "${event.type}"`)
+    }
     const expectedSeq = SessionSeq(this.nextSeq)
     const read = (seq: number): SessionEvent | undefined => {
       const key = SessionSeq(seq)
@@ -339,11 +386,12 @@ export class StreamingSurfaceValidator {
     const plan = planSurfaceEvent(this.state, event, expectedSeq, read, this.projections)
     applySurfacePlan(this.state, plan)
     if (event.type === 'request/header') this.headers.set(event.seq, event)
+    const retained = this.compact ? compactSurfaceEvent(event) : event
     if (plan?.kind === 'append') {
-      this.surfaceEvents.set(event.seq, event)
+      this.surfaceEvents.set(event.seq, retained)
     } else if (plan?.kind === 'replace') {
       for (const seq of plan.shadowedSeqs) this.surfaceEvents.delete(seq)
-      this.surfaceEvents.set(event.seq, event)
+      this.surfaceEvents.set(event.seq, retained)
     }
     this.nextSeq += 1
   }

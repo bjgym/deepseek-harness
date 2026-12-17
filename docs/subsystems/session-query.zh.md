@@ -300,7 +300,7 @@ interface SessionEventWindow {
 
 ## 有界历史窗口
 
-`openStoredHistoryWindow(sessionId, signal?)` 仅对已存尾部结束于未打开轮次之外的合格冷 Session 返回持久化层固定的 [`SessionReadWindow`](persistence.zh.md#bounded-history-windows)。实时 Session 或不可用/不支持的表示返回 `undefined`；调用方对这些情况、缺失、损坏与投影，保留完整 observation 路径。窗口固定 header、继承 cut 与已存事件计数，并且只读取请求范围。`validateStoredHistorySurface(window, signal?)` 会在已注册的消息投影下重放返回窗口的固定前缀，验证跨事件 surface 关系，同时只保留当前 surface 与请求 header；当历史页选中需要跨事件证明的记录时，调用方使用它，拒绝时仍可回退到完整 observation。
+`openStoredHistoryWindow(sessionId, signal?)` 仅对已存尾部结束于未打开轮次之外的合格冷 Session 返回持久化层固定的 [`SessionReadWindow`](persistence.zh.md#bounded-history-windows)。实时 Session 或不可用/不支持的表示返回 `undefined`；调用方对这些情况、缺失、损坏与投影，保留完整 observation 路径。窗口固定 header、继承 cut 与已存事件计数，并且只读取请求范围。`validateStoredHistorySurface(window, signal?)` 会在已注册的消息投影下重放返回窗口的固定前缀，验证跨事件 surface 关系，同时只保留不含消息内容的 surface 外壳与请求 header；当前缀包含已注册的消息投影事件时，它会以完整 surface 事件体重新开始，让投影读取已存载荷。当历史页选中需要跨事件证明的记录时，调用方使用它，拒绝时仍可回退到完整 observation。
 
 ## 事件关系
 
