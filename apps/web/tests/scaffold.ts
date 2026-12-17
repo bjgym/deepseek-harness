@@ -68,7 +68,6 @@ import {
   parseSessionLog,
   prepareSessionSnapshotFixtureForComparison,
 } from '@deepseek-ai/dsh-llm-replay'
-import type { SessionFormatEvent } from '@deepseek-ai/dsh-session-format'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import {
   SESSION_FORMAT_VERSION,
@@ -78,6 +77,7 @@ import {
   type SessionHeader,
 } from '@deepseek-ai/dsh-session'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import type { SessionFormatEvent, SessionFormatJsonValue } from '@deepseek-ai/dsh-session-format'
 import type {} from '@deepseek-ai/dsh-session-data'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import { Session as StoreSession } from '@deepseek-ai/dsh-session-store'
@@ -1067,17 +1067,43 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
  * @returns Current-writer Session JSONL.
  */
 export async function rawSessionLog(session: Session): Promise<string> {
-  const encodedEvents = (await session.readEvents() as unknown as readonly SessionFormatEvent[])
-    .map(event => sessionFormatCatalog.encodeCurrentEvent(event))
+  const encodedEvents = (await session.readEvents()).map((event): SessionFormatEvent => ({
+    type: event.type,
+    seq: event.seq,
+    time: event.time,
+    data: toSessionFormatJsonValue(event.data),
+    ...event.ignorable === true ? { ignorable: true } : {},
+    ...'surfaceOp' in event && event.surfaceOp !== undefined
+      ? { surfaceOp: toSessionFormatJsonValue(event.surfaceOp) }
+      : {},
+    ...'sourceEventSeqs' in event && event.sourceEventSeqs !== undefined
+      ? { sourceEventSeqs: toSessionFormatJsonValue(event.sourceEventSeqs) }
+      : {},
+  }))
   const header = sessionFormatCatalog.encodeCurrentHeader({
     ...session.header,
     delegationDepth: session.header.delegationDepth ?? 0,
   }, session.inheritedEventCount)
   return [
     JSON.stringify(header),
-    ...encodedEvents.map(record => JSON.stringify(record)),
+    ...encodedEvents.map(record => JSON.stringify(sessionFormatCatalog.encodeCurrentEvent(record))),
     '',
   ].join('\n')
+}
+
+function toSessionFormatJsonValue(value: unknown): SessionFormatJsonValue {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (Array.isArray(value)) return value.map(item => toSessionFormatJsonValue(item))
+  if (typeof value === 'object') {
+    const result: Record<string, SessionFormatJsonValue> = {}
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (item === undefined || typeof item === 'function' || typeof item === 'symbol') continue
+      result[key] = toSessionFormatJsonValue(item)
+    }
+    return result
+  }
+  return null
 }
 
 function mapJsonStringValues(value: unknown, map: (value: string) => string): unknown {
