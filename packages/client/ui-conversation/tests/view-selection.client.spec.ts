@@ -3,7 +3,7 @@ import { resolveActiveView } from '../src/client/view-selection.ts'
 import type { ViewTab } from '../src/client/contract/views.ts'
 
 describe('resolveActiveView', () => {
-  it('resolves the preferred registered View and Chat fallback when Summary is absent', () => {
+  it('resolves the preferred registered View and Chat fallback when it is absent', () => {
     const tabs: readonly ViewTab[] = [
       { id: 'chat', label: 'Chat' },
       { id: 'custom', label: 'Custom' },
@@ -14,16 +14,16 @@ describe('resolveActiveView', () => {
     expect(resolveActiveView(tabs, null)?.id).toBe('chat')
   })
 
-  it('prefers Summary for a missing or removed preference, with Chat as the legacy fallback', () => {
+  it('uses Chat for a missing or removed preference even when other Views are registered', () => {
     const tabs: readonly ViewTab[] = [
-      { id: 'summary', label: 'Summary' },
+      { id: 'overview', label: 'Overview' },
       { id: 'chat', label: 'Chat' },
       { id: 'custom', label: 'Custom' },
     ]
 
     expect(resolveActiveView(tabs, 'custom')?.id).toBe('custom')
-    expect(resolveActiveView(tabs, 'removed')?.id).toBe('summary')
-    expect(resolveActiveView(tabs, null)?.id).toBe('summary')
+    expect(resolveActiveView(tabs, 'removed')?.id).toBe('chat')
+    expect(resolveActiveView(tabs, null)?.id).toBe('chat')
     expect(resolveActiveView([{ id: 'chat', label: 'Chat' }], null)?.id).toBe('chat')
   })
 
@@ -33,7 +33,7 @@ describe('resolveActiveView', () => {
 
   it('opens the configured default View before the registered fallback order', () => {
     const tabs: readonly ViewTab[] = [
-      { id: 'summary', label: 'Summary' },
+      { id: 'overview', label: 'Overview' },
       { id: 'chat', label: 'Chat', fallback: true },
       { id: 'custom', label: 'Custom' },
     ]
@@ -42,6 +42,6 @@ describe('resolveActiveView', () => {
     expect(resolveActiveView(tabs, 'removed')?.id).toBe('chat')
     expect(resolveActiveView(tabs, 'custom')?.id).toBe('custom')
     // A configured default that is not currently registered keeps the shipped fallback.
-    expect(resolveActiveView(tabs.map(({ fallback: _fallback, ...tab }) => tab), null)?.id).toBe('summary')
+    expect(resolveActiveView(tabs.map(({ fallback: _fallback, ...tab }) => tab), null)?.id).toBe('chat')
   })
 })

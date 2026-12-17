@@ -7,6 +7,8 @@ export const NS = 'trajectory'
 export const zh = {
   'view.trajectory': '轨迹',
   'toolbar.aria': '轨迹工具栏',
+  'toolbar.summary': '摘要',
+  'toolbar.backToTrajectory': '返回轨迹',
   'toolbar.duration': '时长',
   'toolbar.useActualDuration': '使用实际时长',
   'toolbar.useEqualWidth': '使用等宽操作',
@@ -234,6 +236,8 @@ export type TrajectoryTranslate =
 export const en: Record<TrajectoryKey, string> = {
   'view.trajectory': 'Trajectory',
   'toolbar.aria': 'Trajectory toolbar',
+  'toolbar.summary': 'Summary',
+  'toolbar.backToTrajectory': 'Back to trajectory',
   'toolbar.duration': 'Duration',
   'toolbar.useActualDuration': 'Use actual duration',
   'toolbar.useEqualWidth': 'Use equal-width operations',
@@ -447,6 +451,8 @@ export const en: Record<TrajectoryKey, string> = {
 export const ja = {
   'view.trajectory': '軌跡',
   'toolbar.aria': '軌跡ツールバー',
+  'toolbar.summary': 'サマリー',
+  'toolbar.backToTrajectory': '軌跡に戻る',
   'toolbar.duration': '所要時間',
   'toolbar.useActualDuration': '実際の所要時間を使用',
   'toolbar.useEqualWidth': '等幅の操作を使用',
@@ -660,6 +666,8 @@ export const ja = {
 export const es = {
   'view.trajectory': 'Trayectoria',
   'toolbar.aria': 'Barra de herramientas de trayectoria',
+  'toolbar.summary': 'Resumen',
+  'toolbar.backToTrajectory': 'Volver a la trayectoria',
   'toolbar.duration': 'Duración',
   'toolbar.useActualDuration': 'Usar duración real',
   'toolbar.useEqualWidth': 'Utilice operaciones de igual ancho',
@@ -873,6 +881,8 @@ export const es = {
 export const fr = {
   'view.trajectory': 'Trajectoire',
   'toolbar.aria': 'Barre d’outils du parcours',
+  'toolbar.summary': 'Résumé',
+  'toolbar.backToTrajectory': 'Retour au parcours',
   'toolbar.duration': 'Durée',
   'toolbar.useActualDuration': 'Utiliser la durée réelle',
   'toolbar.useEqualWidth': 'Utiliser des opérations de largeur égale',
@@ -1086,6 +1096,8 @@ export const fr = {
 export const de = {
   'view.trajectory': 'Ausführungsverlauf',
   'toolbar.aria': 'Symbolleiste „Ausführungsverlauf“.',
+  'toolbar.summary': 'Zusammenfassung',
+  'toolbar.backToTrajectory': 'Zurück zum Ausführungsverlauf',
   'toolbar.duration': 'Dauer',
   'toolbar.useActualDuration': 'Verwenden Sie die tatsächliche Dauer',
   'toolbar.useEqualWidth': 'Verwenden Sie Operationen gleicher Breite',
@@ -1299,6 +1311,8 @@ export const de = {
 export const ru = {
   'view.trajectory': 'Траектория',
   'toolbar.aria': 'Панель инструментов траектории',
+  'toolbar.summary': 'Сводка',
+  'toolbar.backToTrajectory': 'Назад к траектории',
   'toolbar.duration': 'Продолжительность',
   'toolbar.useActualDuration': 'Использовать фактическую продолжительность',
   'toolbar.useEqualWidth': 'Используйте операции равной ширины',
@@ -1512,6 +1526,8 @@ export const ru = {
 export const pt = {
   'view.trajectory': 'Trajetória',
   'toolbar.aria': 'Barra de ferramentas Trajetória',
+  'toolbar.summary': 'Resumo',
+  'toolbar.backToTrajectory': 'Voltar à trajetória',
   'toolbar.duration': 'Duração',
   'toolbar.useActualDuration': 'Usar a duração real',
   'toolbar.useEqualWidth': 'Use operações de largura igual',

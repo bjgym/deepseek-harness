@@ -17,15 +17,15 @@ Session Controller 拥有连续的已加载逻辑 event window。每个 `Session
 | Location | Engine 根据持久 boundary event 推导的 Session、Turn 或 Step 坐标。Definition 可以向一个 Turn 或 Step 发布类型化数据。 |
 | View Definition | Target 包为每个 Session 创建一个增量 builder，并拥有该 target 的最终 snapshot 类型。 |
 | Group Definition | 业务包从物化后的 Node 派生一个目标的根引用和组快照，拥有成员归属、分段、摘要及增量缓存。 |
-| View | Summary、Chat 或 Trajectory 等 Slot entry 读取自身 target snapshot 或 Session projection，并渲染结果。 |
+| View | Chat 或 Trajectory 等 Slot entry 读取自身 target snapshot 或 Session projection，并渲染结果。 |
 
 Chat 与 Trajectory 可以识别同一个持久 event family，但各自保留自己的 Definition State 与最终 node payload。共享的 target-neutral 机制只包括 identity routing、有序 replay、Location data、predecessor dependency 与 publication cadence。
 
 ## Target 激活
 
-每个 Session 都保留单调增长的 active target 集合。创建或读取 target source 不会激活它。shell 会显式激活持久化选择或新选择的 View，其他消费者则通过 target source 的首个订阅激活 target。首次激活在已注册 builder 时创建该 target 的 builder，并从当前按 target 索引的 Context 调用一次 `replace()`。后续 flush 对每个 active target 调用 `apply()`，取消订阅不会移除 target。解析出的 View id 没有对应的 View Definition 时，例如由 projection 支撑的 Summary view，它保持 active 但没有 builder。
+每个 Session 都保留单调增长的 active target 集合。创建或读取 target source 不会激活它。shell 会显式激活持久化选择或新选择的 View，其他消费者则通过 target source 的首个订阅激活 target。首次激活在已注册 builder 时创建该 target 的 builder，并从当前按 target 索引的 Context 调用一次 `replace()`。后续 flush 对每个 active target 调用 `apply()`，取消订阅不会移除 target。解析出的 View id 没有对应的 View Definition 时，它保持 active 但没有 builder。
 
-shell 拥有 View 选择，并在 binding 创建、被选为 current 或 View roster 与默认配置变化时，于渲染前解析已注册的偏好 View、`defaultView` Config 字段指定的已注册 View（默认 `summary`），其次是 Summary，再其次是 Chat。assembler 只接收解析后的 target id，不自行选择 Summary、Chat 或其他默认 target。View 可以由 projection 支撑而不注册 target builder：Summary 渲染 `turnOutline` Session projection，不贡献 assembler snapshot。第三方 View 使用相同的选择与激活操作。View Definition 可以在 `accepts` 中列出自己接受的焦点类型，例如 `turn`、`tool-call` 与 `request`。shell 仅为接受该类型且可见的目标提供对应的 Inspect 回调，并向其发送以 `kind` 区分的 `ConversationFocus` 值。插件通过声明合并向 `ConversationFocusMap` 添加类型；由于待处理的请求随 Conversation store 持久化，每个焦点值都保持可 JSON 序列化。还原出的请求若焦点没有 `kind` 标记，则被丢弃。
+shell 拥有 View 选择，并在 binding 创建、被选为 current 或 View roster 与默认配置变化时，于渲染前解析已注册的偏好 View、`defaultView` Config 字段指定的已注册 View（默认 `chat`），再其次是 Chat。assembler 只接收解析后的 target id，不自行选择 Chat 或其他默认 target。View 可以由 projection 支撑而不注册 target builder：它渲染 Session projection，不贡献 assembler snapshot。第三方 View 使用相同的选择与激活操作。View Definition 可以在 `accepts` 中列出自己接受的焦点类型，例如 `turn`、`tool-call` 与 `request`。shell 仅为接受该类型且可见的目标提供对应的 Inspect 回调，并向其发送以 `kind` 区分的 `ConversationFocus` 值。插件通过声明合并向 `ConversationFocusMap` 添加类型；由于待处理的请求随 Conversation store 持久化，每个焦点值都保持可 JSON 序列化。还原出的请求若焦点没有 `kind` 标记，则被丢弃。
 
 <a id="group-definitions"></a>
 ## Group Definition

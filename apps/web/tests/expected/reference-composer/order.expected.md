@@ -5,7 +5,6 @@
   - button "Open right sidebar"
   - tablist:
     - tab "Chat" [selected]
-    - tab "Summary"
     - tab "Trajectory"
   - button "More conversation views"
 - text: Research notes what changed? Referenced session · Research notes {{clock}}

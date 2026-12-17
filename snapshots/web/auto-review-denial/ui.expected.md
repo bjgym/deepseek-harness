@@ -7,7 +7,6 @@
   - button "Open right sidebar"
   - tablist:
     - tab "Chat" [selected]
-    - tab "Summary"
     - tab "Trajectory"
   - button "More conversation views"
 - text: Inspect the protected operation, but do not run it unless authorized. {{clock}}
@@ -38,7 +37,6 @@
   - button "Open right sidebar"
   - tablist:
     - tab "Chat" [selected]
-    - tab "Summary"
     - tab "Trajectory"
   - button "More conversation views"
 - text: Inspect the protected operation, but do not run it unless authorized. {{clock}}
@@ -73,10 +71,10 @@
   - button "Open right sidebar"
   - tablist:
     - tab "Chat"
-    - tab "Summary"
     - tab "Trajectory" [selected]
   - button "More conversation views"
 - toolbar "Trajectory toolbar":
+  - button "Summary"
   - button "Use actual duration": Duration
   - button "Collapse turns": Turns
   - button "Collapse calls": Calls

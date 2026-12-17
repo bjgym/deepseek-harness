@@ -5,7 +5,6 @@
   - button "Open right sidebar"
   - tablist:
     - tab "Chat" [selected]
-    - tab "Summary"
     - tab "Trajectory"
   - button "More conversation views"
 - text: Render adjacent CJK strong emphasis. {{clock}}

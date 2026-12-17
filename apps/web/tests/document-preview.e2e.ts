@@ -621,7 +621,7 @@ else process.exit(1);
     await input.press('Enter')
     const sessionId = await settled
     await page.getByText('LIGHTHOUSE', { exact: true }).waitFor({ timeout: 15_000 })
-    // Summary and Chat are the persistent view row; the disabled coding view withholds Trajectory.
+    // Chat is the default view; the disabled coding view withholds Trajectory.
     expect(await page.locator('[data-conversation-tabs]').getByRole('tab', { name: 'Trajectory', exact: true }).count()).toBe(0)
     const cwd = scaffold.ctx.agents.get(sessionId)?.session.header.cwd
     if (cwd === undefined) throw new Error('settled Session has no workspace cwd')

@@ -78,8 +78,8 @@ function streamingReply(text: string): SessionEventLikeEntry[] {
 async function renderChat(events: readonly SessionEventLikeEntry[]) {
   const runtime = await SlotTestRuntime.create()
   onTestFinished(() => runtime.dispose())
-  // These cases exercise Chat's detail rendering; select it explicitly now
-  // that Summary is the Conversation default.
+  // These cases exercise Chat's detail rendering; pin the selection so a
+  // stored View preference cannot change what the cases inspect.
   localStorage.setItem(`dsh.conversation.${SID}`, JSON.stringify({ draft: '', view: 'chat', viewRequest: null }))
   onTestFinished(() => { localStorage.removeItem(`dsh.conversation.${SID}`) })
   runtime.ctx.provide('fileDrag', { actions: { prepare: async () => ({ start: () => true, release: () => {} }), reportFailure: () => {} }, read: () => undefined })

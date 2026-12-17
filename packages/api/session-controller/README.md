@@ -136,7 +136,7 @@ No direct effect; model requests remain owned by the Agent and LLM packages.
 - A single summary, the query provider's own enumeration, final sorting, and response serialization can exceed the list work-slice target; it is not a hard Host latency bound.
 - The image byte cap does not validate decoded dimensions or pixel count.
 - `historyPageBytes` is a soft page budget. A single record or append-origin message source group that alone exceeds it ships whole, and a replacement message's `sourceEventSeqs` list is not one page group; fixed follow fields (header, projections, and the assistant-stream baseline) are never split.
-- Summary-first opening still loads one bounded raw history page, and Follow openings acquire a complete observation for exact projection baselines; an open mode that omits the raw conversation facet while keeping live output is deferred.
+- The shipped Chat opening still loads one bounded raw history page, and Follow openings acquire a complete observation for exact projection baselines; an open mode that omits the raw conversation facet while keeping live output is deferred.
 - A failed follow resumption remains visible to the caller instead of retrying indefinitely.
 - The raw browser upload is one streaming HTTP request without resumable offsets; a retry sends the file again from byte zero.
 - Fork title increments compare candidates with the Client list before the Host normalizes them: concurrent forks of one source, or a title the Host truncates at its byte limit, can still produce duplicate titles.

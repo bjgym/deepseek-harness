@@ -41,10 +41,10 @@ interface AssembledBootOptions {
   /**
    * Conversation View opened for a Session without a stored selection.
    * Assembled fixture compositions omit the Host boot manifest's Config
-   * projection, so legacy Chat cases pin `'chat'` here; `'summary'` selects
-   * the shipped default.
+   * projection, so fixture cases pin `'chat'` here unless they exercise
+   * another registered View.
    */
-  readonly defaultView?: 'summary' | 'chat'
+  readonly defaultView?: 'chat' | 'trajectory'
 }
 
 interface ClientPackageManifest {

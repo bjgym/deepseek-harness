@@ -1,6 +1,6 @@
 import type {
   AssistantMessageNode, AssistantTiming, ConversationLocation, ConversationNode, ConversationPromptSnapshot,
-  ConversationViewNode, MessageImagesOwnerProps, PartialAssistant, RequestPromptChange,
+  ConversationViewNode, ConvViewOwnerProps, MessageImagesOwnerProps, PartialAssistant, RequestPromptChange,
   RequestView, RunningToolCall, SystemPromptNode, ToolCallBlock,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -101,5 +101,16 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
      * images are omitted.
      */
     'conversation.trajectory.images': { kind: 'single'; scope: 'session'; owner: MessageImagesOwnerProps }
+    /**
+     * Chat-owned overview hosted inside the Trajectory view. The owner supplies
+     * the Conversation navigation callback so a row can open Chat at a Turn.
+     */
+    'conversation.trajectory.summary': { kind: 'single'; scope: 'session'; owner: TrajectorySummaryOwnerProps }
   }
+}
+
+/** Owner props shared by the summary seat hosted in the Trajectory view. */
+export interface TrajectorySummaryOwnerProps {
+  /** Select a View and address one Session entity focus to it. */
+  readonly openView: ConvViewOwnerProps['openView']
 }

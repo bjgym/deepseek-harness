@@ -20,12 +20,12 @@
 /agent-note-working-set-session-memory-for-durable-history/decision/soft-memory-pressure:
   en: 1fd2eb9c92b373e6
   zh: e5fff877d5d6e88f
-/agent-note-working-set-session-memory-for-durable-history/decision/summary-first-web-view:
-  en: e5423499761fb412
-  zh: 690a99854599deda
+/agent-note-working-set-session-memory-for-durable-history/decision/chat-default-and-in-trajectory-summary:
+  en: eccc05554fa45fb7
+  zh: 94af6e1b7be1a1de
 /agent-note-working-set-session-memory-for-durable-history/verification:
-  en: 0c72aa50524efa03
-  zh: 96b5f3649b118a15
+  en: 6a1580389b09ec27
+  zh: 415cfcbf16b1e297
 /agent-note-working-set-session-memory-for-durable-history/alternatives-considered:
   en: 952b9b92ea3a1e4a
   zh: 7e3dfbcb6119a11b
@@ -33,8 +33,8 @@
   en: c835ba6c3e363d5c
   zh: 2ef34db845783430
 /agent-note-working-set-session-memory-for-durable-history/consequences:
-  en: a355a7a6523ac23b
-  zh: 99c662cc12b5a0da
+  en: 184f74d23a5f59c6
+  zh: ae8001a186dca483
 /agent-note-working-set-session-memory-for-durable-history/related:
-  en: 66ea9b209a71b594
-  zh: 46a4f0a25fa764f9
+  en: c6e21c4da3140179
+  zh: fa1be830ab0988e7

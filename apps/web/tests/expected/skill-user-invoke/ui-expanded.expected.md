@@ -6,7 +6,6 @@
   - button "Open right sidebar"
   - tablist:
     - tab "Chat" [selected]
-    - tab "Summary"
     - tab "Trajectory"
   - button "More conversation views"
 - button "/user-invoke-demo"

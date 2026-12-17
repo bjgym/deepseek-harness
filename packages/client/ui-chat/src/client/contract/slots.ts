@@ -23,6 +23,8 @@ import type { ChatKey } from '../locale.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 // Type-only: the Session-scope access Hook (`useAccess`) the Chat entries read.
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+// Type-only: the Trajectory-owned summary seat that hosts this package's summary list.
+import type {} from '@deepseek-ai/dsh-client-ui-trajectory/client'
 import type { createChatStore } from '../stores.ts'
 import type { ChatPresentationPolicy } from '../presentation-policy.ts'
 import type { FlowMotionRows } from '../chat/flow-motion.ts'
@@ -404,8 +406,8 @@ export type ChatViewSlotProps =
   & InjectFace<ChatViewInjected>
   & PropsLocale<'chat'>
 
-/** Full props of the Chat-owned Summary view. */
-export type SummaryViewSlotProps = PropsRuntime<'conversation.view'> & PropsLocale<'chat'>
+/** Full props of the Chat-owned summary list hosted inside the Trajectory view. */
+export type SummaryViewSlotProps = PropsRuntime<'conversation.trajectory.summary'> & PropsLocale<'chat'>
 
 /** Full props shared by the user and output image entries. */
 export type MessageImagesProps =

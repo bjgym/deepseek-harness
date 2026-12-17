@@ -23,6 +23,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import type {} from '@deepseek-ai/dsh-client-ui-trajectory/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type {
@@ -257,13 +258,6 @@ export function apply(ctx: Context): void {
   ctx.slots.inject('conversation.view', function* () {
     yield ctx.slots.register({
       name: 'conversation.view',
-      id: 'summary',
-      order: -1,
-      label: () => t('view.summary'),
-      locale: NS,
-    }, SummaryView)
-    yield ctx.slots.register({
-      name: 'conversation.view',
       id: 'chat',
       order: 0,
       label: () => t('view.chat'),
@@ -342,6 +336,10 @@ export function apply(ctx: Context): void {
       },
     }, ChatView)
   })
+  ctx.slots.inject('conversation.trajectory.summary', () => ctx.slots.register({
+    name: 'conversation.trajectory.summary',
+    locale: NS,
+  }, SummaryView))
   registerFenceLayers(ctx)
 
   // The quota notice host lives in the frame-wide layer so a notice outlives

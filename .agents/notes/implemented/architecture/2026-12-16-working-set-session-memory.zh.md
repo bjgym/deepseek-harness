@@ -38,17 +38,17 @@ append-only 的持久 Session 日志仍然是完整权威。Host 内存是工作
 
 预算仍然是缓存与队列控制。不会以语义大小阈值拒绝任何合法记录。当前模型请求超出进程或 provider 能力时，错误在模型或上下文边界报告，Session 与其历史保持完整。
 
-### 摘要优先的 Web 视图
+### 默认 Chat 与 Trajectory 内的摘要
 
-[`@deepseek-ai/dsh-client-ui-chat`](../../../../packages/client/ui-chat/README.zh.md) 基于 Host 的 `turnOutline` projection 注册由 projection 支撑的 Summary 视图。它按最新优先列出 Turn，并显示 prompt 与回复预览；每行通过 `turn` focus kind 在对应 Turn 打开 Chat。Summary 不贡献 Conversation target builder，也不渲染 reasoning 或工具详情。Chat 仍是详细 transcript；它通过 Session Controller 窗口向后分页到未加载的 Turn，并只在用户进入 Chat 时渲染 reasoning、工具调用与结果。
+[`@deepseek-ai/dsh-client-ui-chat`](../../../../packages/client/ui-chat/README.zh.md) 注册 Chat 作为 Conversation View，并把由 projection 支撑的 Summary 列表贡献给 [`@deepseek-ai/dsh-client-ui-trajectory`](../../../../packages/client/ui-trajectory/README.zh.md) 声明的 `conversation.trajectory.summary` 席位。Chat 仍是详细 transcript，并且默认打开；它通过 Session Controller 窗口向后分页到未加载的 Turn，并只在用户进入 Chat 时渲染 reasoning、工具调用与结果。Summary 列表读取 Host 的 `turnOutline` projection，按最新优先列出 Turn，并显示 prompt 与回复预览；每行通过 `turn` focus kind 在对应 Turn 打开 Chat。Summary 不贡献 Conversation target builder，也不渲染 reasoning 或工具详情；继承历史折叠时，它使用已加载的 Chat 轮次，而不是整日志 outline。
 
-[`@deepseek-ai/dsh-client-ui-conversation`](../../../../packages/client/ui-conversation/README.zh.md) 按已保存的选择、被 volatile `ui-conversation.defaultView` Config 字段标记为 `fallback` 的已注册视图、Summary、Chat 的顺序解析活跃视图；`defaultView` 发布时默认为 `summary`。Chat 与 Trajectory 继续作为并存视图，coding view 仍然隐藏 Trajectory 与代码差异。由于 Chat 与 Summary 同时注册，已开始的 Session 会显示视图行；header 的单视图紧凑模式只适用于只注册一个视图的部署。
+[`@deepseek-ai/dsh-client-ui-conversation`](../../../../packages/client/ui-conversation/README.zh.md) 按已保存的选择、被 volatile `ui-conversation.defaultView` Config 字段标记为 `fallback` 的已注册视图、Chat 的顺序解析活跃视图；`defaultView` 发布时默认为 `chat`。Chat 与 Trajectory 继续作为并存视图，Summary 位于 Trajectory 内而不是顶层 Conversation View，coding view 仍然隐藏 Trajectory 与代码差异。由于 Chat 与 Trajectory 同时注册，已开始的 Session 会显示视图行；header 的单视图紧凑模式只适用于只注册一个视图的部署。
 
 ## 验证
 
 [大历史内存门禁](../../implemented/testing/2026-12-16-large-history-memory-gates.zh.md)在 `benchmarks/session-open` 中扩展了受限堆下的页面遍历、surface 释放保留、保留对照，以及完整日志负向对照。`session-open` 基准在 128 MB old-space 限制下运行 25-turn 与 100-turn 固定 fixture。页面遍历对 100-turn fixture 报告 50 页、602 条记录，常驻堆增长保持在 8 MB 以内；释放场景报告 `released: true`，100-turn 保留对照多保留至少 64 MB 堆；完整日志对照以非零退出并报告致命堆错误。现有的受限 phase、first-history 与 Agent-resume 用例仍在同一基准中。
 
-[摘要优先浏览器场景](../../../../apps/web/tests/summary-conversation-view.e2e.ts)覆盖默认打开 Summary、最新优先的 Turn 行、不渲染 Chat transcript、在所选 Turn 打开 Chat，以及重载后保留该选择。`ui-conversation` 的视图选择测试覆盖已保存、配置默认、回退与钉住视图。Host 测试覆盖已存窗口读取、compaction 释放、close 后读取、恢复/fork 等价、压力切换、Gateway 暂停与观察缓存驱逐。`pnpm run test:gui` 与受影响包的单元测试通过。Web 快照套件已端到端重放；适配 coding view header 预期后，可复现的失败均为环境相关，且会在同一环境的干净 master 检出上复现（CUA opt-in 引导、public-mount pairing HTTP 与字体亚像素几何），而受负载影响的拖拽、滚动与轮询用例单独重跑通过。
+[会话摘要浏览器场景](../../../../apps/web/tests/summary-conversation-view.e2e.ts)与[长历史摘要场景](../../../../apps/web/tests/summary-long-history.e2e.ts)覆盖默认打开 Chat、没有顶层 Summary 标签、Trajectory 内的 Summary 列表、最新优先的 Turn 行、打开 Summary 时不渲染 Chat transcript、在所选 Turn 打开 Chat，以及重载后保留该选择。`ui-conversation` 的视图选择测试覆盖已保存、配置默认、回退与钉住视图。Host 测试覆盖已存窗口读取、compaction 释放、close 后读取、恢复/fork 等价、压力切换、Gateway 暂停与观察缓存驱逐。受影响的 `ui-conversation`、`ui-chat` 与 `ui-trajectory` 包测试通过。conversation、summary-long-history、large-record-histories、changed-files-turn、steering、auto-review-denial、navigation-panes、conversation-view-tabs、markdown-images 与 preview-boot Web 场景通过。本次视图调整没有重跑完整 Web 快照套件。
 
 ## 考虑过的替代方案
 
@@ -77,8 +77,8 @@ append-only 的持久 Session 日志仍然是完整权威。Host 内存是工作
 - 活跃 Session 内存由工作集与显式释放事件体的数量约束，不再随完整历史日志增长。已释放事件体仍在持久存储中，可通过 `readEvents()`、历史页、fork、回放与恢复读取。
 - 分页大 Session 不再需要完整的内存事件图：页面遍历在 128 MB old-space 限制下完成，而完整历史对照失败；常驻堆在历史增长四倍时保持平稳。
 - 驱逐是保守的：只释放已提交且持久化的 replacement 所淘汰的准确原始事件。更宽的预算缓解来自暂停 Gateway 源生产与驱逐未钉住 observation，而不是删除历史。
-- 冷 Follow opening 仍为精确 projection 付出完整 observation 的工作；因此大型冷打开可能超出只能容纳工作集的堆限制。摘要优先打开仍携带一个有界原始页。
-- Web 默认视图与 header 布局发生变化：Summary 成为默认视图，Chat 按需打开详情，同时注册两个视图时显示视图行。coding view 继续隐藏 Trajectory 与代码差异。
+- 冷 Follow opening 仍为精确 projection 付出完整 observation 的工作；因此大型冷打开可能超出只能容纳工作集的堆限制。出厂 Chat 打开仍携带一个有界原始页。
+- Web 默认仍以 Chat 为第一个视图，并把 Summary 列表移入 Trajectory；Chat 与 Trajectory 同时注册时显示视图行。coding view 继续隐藏 Trajectory 与代码差异。
 
 ## 相关
 
@@ -88,8 +88,7 @@ append-only 的持久 Session 日志仍然是完整权威。Host 内存是工作
 - [弃用对会话任意位置事件的同步读取](../../implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.zh.md)——使存储支撑的历史读取成为可能的 API 迁移方向。
 - [会话数据是一项服务，请求态是在它之上定义的状态](../../implemented/architecture/2026-12-01-session-data-service.zh.md)——以有界读取与释放扩展的数据接缝。
 - [Session 状态归属：SessionData 持有 Event Log 与 State Map，Projection 只产出视图](../../implemented/architecture/2026-12-07-session-state-ownership.zh.md)——在晚注册 projection 无法 hydration 时报告不可用、而不是折叠部分日志的 state-map 约定。
-- [默认会话视图升级指南](../../../../docs/upgrade-guide/v0.3.0-rc.2/default-conversation-view/guide.zh.md)——产品可见的 Summary 默认与 `ui-conversation.defaultView` 设置。
 - [Session](../../../../docs/subsystems/session.zh.md)——append-only 事件权威、surface 派生与恢复语义。
 - [Compaction](../../../../docs/subsystems/compaction.zh.md)——授权事件体驱逐的已提交 replacement 与 shadowing 语义。
-- [Conversation](../../../../docs/subsystems/conversation.zh.md)——摘要视图遵守的连续事件窗口与节点组装假设。
+- [Conversation](../../../../docs/subsystems/conversation.zh.md)——Chat 与 Trajectory 视图遵守的连续事件窗口与节点组装假设。
 - [Session persistence](../../../../packages/session/session-persistence/README.zh.md)——句柄所有权、持久屏障与范围读取接缝。

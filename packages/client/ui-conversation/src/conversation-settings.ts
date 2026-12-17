@@ -20,8 +20,8 @@ export const DEFAULT_BUSY_ENTER_BEHAVIOR: BusyEnterBehavior = 'queue'
 /** Field naming the View a Session opens in when it has no stored selection. */
 export const DEFAULT_VIEW_FIELD = 'defaultView'
 
-/** Shipped default View; Summary renders the projection overview before detail. */
-export const DEFAULT_VIEW_ID = 'summary'
+/** Shipped default View; Chat opens the transcript first. */
+export const DEFAULT_VIEW_ID = 'chat'
 
 /** Durable conversation section shared by the Host schema and the browser scope. */
 export interface ConversationSettings {

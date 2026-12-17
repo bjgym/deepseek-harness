@@ -1345,6 +1345,31 @@ describe('timeline projection', () => {
     expect(screen.getByRole('toolbar', { name: '轨迹工具栏' })).toBeTruthy()
     expect(screen.queryByRole('row')).toBeNull()
   })
+
+  it('opens the summary seat from the toolbar and returns to the ledger', () => {
+    const renderSlot: ComponentProps<typeof TrajectoryView>['renderSlot'] = vi.fn(
+      name => name === 'conversation.trajectory.summary' ? <div data-testid="summary-list" /> : null,
+    )
+    const openView = vi.fn()
+    render(createElement(
+      TrajectoryView,
+      {
+        ...standaloneProps([]),
+        ...standaloneHistory(historySnapshot([])),
+        ...standaloneDuration(),
+        renderSlot,
+        openView,
+      },
+    ))
+    expect(screen.queryByTestId('summary-list')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '摘要' }))
+    expect(screen.getByTestId('summary-list')).toBeTruthy()
+    expect(renderSlot).toHaveBeenCalledWith('conversation.trajectory.summary', { openView })
+    expect(screen.queryByRole('searchbox')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '返回轨迹' }))
+    expect(screen.queryByTestId('summary-list')).toBeNull()
+    expect(screen.getByRole('button', { name: '摘要' })).toBeTruthy()
+  })
 })
 
 describe('TrajectoryView state', () => {

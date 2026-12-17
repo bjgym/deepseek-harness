@@ -6,10 +6,10 @@
   - button "Open right sidebar"
   - tablist:
     - tab "Chat"
-    - tab "Summary"
     - tab "Trajectory" [selected]
   - button "More conversation views"
 - toolbar "Trajectory toolbar":
+  - button "Summary"
   - button "Use actual duration": Duration
   - button "Collapse turns": Turns
   - button "Collapse calls": Calls

@@ -169,6 +169,13 @@ async function openSeededSession(page: Page): Promise<void> {
   await results.click()
 }
 
+async function openTrajectorySummary(page: Page): Promise<void> {
+  await page.getByRole('tab', { name: 'Trajectory', exact: true }).click()
+  const summary = page.getByRole('button', { name: 'Summary', exact: true })
+  if (await summary.count() > 0) await summary.click()
+  await page.getByRole('button', { name: /Open in Chat/ }).first().waitFor({ timeout: 30_000 })
+}
+
 describe('web e2e: large record histories', () => {
   let scaffold: WebScaffold
   let browser: Browser
@@ -176,7 +183,7 @@ describe('web e2e: large record histories', () => {
   let tripwire: ReturnType<typeof watchConsole>
 
   beforeAll(async () => {
-    scaffold = await launchWebScaffold({ defaultView: 'summary' })
+    scaffold = await launchWebScaffold({})
     await seedSession(scaffold, FIXTURE.log, SEED_ID)
     browser = await chromium.launch()
     page = await newEnglishPage(browser, 900)
@@ -193,7 +200,7 @@ describe('web e2e: large record histories', () => {
 
   it('keeps Summary previews bounded for large turn payloads', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-large-record-summary'))
-    await page.getByRole('tab', { name: 'Summary', exact: true }).waitFor({ timeout: 30_000 })
+    await openTrajectorySummary(page)
     const rows = page.getByRole('button', { name: /Open in Chat/ })
     await expect.poll(() => rows.count(), { timeout: 30_000 }).toBe(3)
     const texts = await rows.allTextContents()
@@ -239,7 +246,7 @@ describe('web e2e: large record histories', () => {
 
   it('continues to the following turn after viewing the large history', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-large-record-followup'))
-    await page.getByRole('tab', { name: 'Summary', exact: true }).click()
+    await openTrajectorySummary(page)
     await expect.poll(() => page.getByRole('button', { name: /Open in Chat/ }).count(), { timeout: 30_000 }).toBe(3)
     await page.getByRole('button', { name: /LARGE_RECORD_FOLLOWUP/ }).click()
     await expect.poll(

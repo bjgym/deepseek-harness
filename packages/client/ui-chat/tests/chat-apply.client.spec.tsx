@@ -148,8 +148,8 @@ describe('Chat apply wiring', () => {
   it('contributes Chat View, node renderers, and stats', async () => {
     const b = await bench()
     const views = b.runtime.slots.entries('conversation.view')
-    expect(views.map(row => row.options.id)).toEqual(['summary', 'chat'])
-    expect(views.map(row => resolveSlotLabel(row.options.label))).toEqual(['摘要', '对话'])
+    expect(views.map(row => row.options.id)).toEqual(['chat'])
+    expect(views.map(row => resolveSlotLabel(row.options.label))).toEqual(['对话'])
     expect(b.runtime.slots.spec('conversation.chat.node'))
       .toMatchObject({ kind: 'keyed', scope: 'session' })
     expect(b.runtime.slots.entries('conversation.composer.dock').map(row => row.options.id))

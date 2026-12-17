@@ -1,4 +1,4 @@
-/** Default Chat-owned Conversation overview over the Host turn-outline projection. */
+/** Chat-owned summary list hosted by the Trajectory view. */
 
 import { useMemo } from 'react'
 import { IconChevronRightOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -83,13 +83,13 @@ function FoldedSummary({ useChat, useSession, openView, t }: SummaryViewSlotProp
 }
 
 /**
- * The default Conversation overview: a newest-first list of Turn summaries
- * from the Host `turnOutline` projection. Selecting a row selects Chat and
- * addresses its Turn, so reasoning and tool details are not rendered on this
- * path. A folded inherited-history window uses the loaded Chat turns instead
- * of the whole-log projection, matching the Chat turn rail's withholding.
- * @param props - composed Conversation View props and Chat locale.
- * @returns the summary view.
+ * A newest-first list of Turn summaries from the Host `turnOutline`
+ * projection. Selecting a row selects Chat and addresses its Turn, so
+ * reasoning and tool details are not rendered on this path. A folded
+ * inherited-history window uses the loaded Chat turns instead of the
+ * whole-log projection, matching the Chat turn rail's withholding.
+ * @param props - composed Trajectory summary props and Chat locale.
+ * @returns the summary list.
  */
 export function SummaryView(props: SummaryViewSlotProps) {
   const { useConversation, useSession, t } = props

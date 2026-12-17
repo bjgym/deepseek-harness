@@ -367,11 +367,11 @@ async function bootPreview(site: Site, manifest: ImageManifest, browser: Browser
     await composer.click()
     await page.keyboard.type('hello')
     await page.keyboard.press('Enter')
-    // A fresh Session follows the shipped Summary-first default; inspect the reply in Chat.
-    const summaryTab = page.getByRole('tab', { name: 'Summary', exact: true })
-    await summaryTab.waitFor({ timeout: 30_000 })
-    expect(await summaryTab.getAttribute('aria-selected')).toBe('true')
-    await page.getByRole('tab', { name: 'Chat', exact: true }).click()
+    // A fresh Session opens on the shipped Chat default.
+    const chatTab = page.getByRole('tab', { name: 'Chat', exact: true })
+    await chatTab.waitFor({ timeout: 30_000 })
+    expect(await chatTab.getAttribute('aria-selected')).toBe('true')
+    expect(await page.getByRole('tab', { name: 'Summary', exact: true }).count()).toBe(0)
     await page.getByText(PREVIEW_MOCK_REPLY, { exact: true }).first().waitFor({ timeout: 30_000 })
 
     const exercised = await page.evaluate(async ({ seededSessionId, seededSessionTitle }) => {
@@ -498,10 +498,7 @@ async function bootPreview(site: Site, manifest: ImageManifest, browser: Browser
     // seeds the showcase Session with active tasks.
     expect(await showcase.locator('[data-session-schedule-mark]').count()).toBe(1)
     await showcase.click()
-    // The shipped default opens the Summary overview; this scenario exercises the detailed transcript.
-    const chatTab = page.getByRole('tab', { name: 'Chat', exact: true })
-    await chatTab.waitFor({ timeout: 30_000 })
-    await chatTab.click()
+    // The shipped default opens Chat.
     await page.getByText(SHOWCASE_TAIL, { exact: true }).waitFor({ timeout: 30_000 })
     expect(await page.locator('[data-schedule-reminder-entry]').count()).toBe(1)
 

@@ -1,4 +1,5 @@
 - toolbar "Trajectory toolbar":
+  - button "Summary"
   - button "Use actual duration": Duration
   - button "Collapse turns": Turns
   - button "Collapse calls": Calls

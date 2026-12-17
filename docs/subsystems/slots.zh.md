@@ -250,6 +250,7 @@ Factory: conversation.content [ConversationContent]
 │     │           ├─ conversation.chat.turnTail
 │     │           └─ conversation.chat.assistant-actions
 │     └─ id=trajectory [TrajectoryView / TrajectoryTable]
+│        ├─ conversation.trajectory.summary [SummaryView]
 │        └─ conversation.trajectory.images [MessageImages]
 ├─ conversation.composer
 │  ├─ conversation.approval.detail

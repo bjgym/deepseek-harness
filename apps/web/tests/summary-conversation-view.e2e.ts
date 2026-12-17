@@ -1,6 +1,5 @@
-// Browser coverage for the shipped Summary-first opening: a Session without a
-// stored View selection lists its turns from the Host turnOutline projection,
-// and selecting a row opens Chat at that turn.
+// Browser coverage for Chat as the shipped opening and the summary list inside
+// the Trajectory view: selecting a summary row opens Chat at that Turn.
 import type { Browser, Page } from 'playwright'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
@@ -30,14 +29,21 @@ async function openSeededSession(page: Page): Promise<void> {
   await results.click()
 }
 
-describe('web e2e: summary-first conversation view', () => {
+async function openTrajectorySummary(page: Page): Promise<void> {
+  await page.getByRole('tab', { name: 'Trajectory', exact: true }).click()
+  const summary = page.getByRole('button', { name: 'Summary', exact: true })
+  if (await summary.count() > 0) await summary.click()
+  await page.getByRole('button', { name: /Open in Chat/ }).first().waitFor({ timeout: 30_000 })
+}
+
+describe('web e2e: summary inside trajectory', () => {
   let scaffold: WebScaffold
   let browser: Browser
   let page: Page
   let tripwire: ReturnType<typeof watchConsole>
 
   beforeAll(async () => {
-    scaffold = await launchWebScaffold({ defaultView: 'summary' })
+    scaffold = await launchWebScaffold({})
     await seedSession(scaffold, FIXTURE.log, SEED_ID)
     browser = await chromium.launch()
     page = await newEnglishPage(browser, 900)
@@ -52,26 +58,27 @@ describe('web e2e: summary-first conversation view', () => {
     await scaffold?.close()
   })
 
-  it('opens on the Summary tab with newest-first turn rows and no transcript', async () => {
-    onTestFailed(() => saveFailureShot(page, 'web-e2e-summary-default'))
-    const summary = page.getByRole('tab', { name: 'Summary', exact: true })
-    await summary.waitFor({ timeout: 30_000 })
-    expect(await summary.getAttribute('aria-selected')).toBe('true')
+  it('opens Chat by default and shows the Summary list only inside Trajectory', async () => {
+    onTestFailed(() => saveFailureShot(page, 'web-e2e-summary-trajectory-default'))
+    const chat = page.getByRole('tab', { name: 'Chat', exact: true })
+    await chat.waitFor({ timeout: 30_000 })
+    expect(await chat.getAttribute('aria-selected')).toBe('true')
+    expect(await page.getByRole('tab', { name: 'Summary', exact: true }).count()).toBe(0)
+    await page.locator('[data-chat-flow-kind="user"]').first().waitFor({ timeout: 30_000 })
+
+    await openTrajectorySummary(page)
     expect(await page.getByRole('tab', { name: 'Chat', exact: true }).getAttribute('aria-selected')).toBe('false')
-    await page.getByText(FIXTURE.markers.user(FIXTURE.turns), { exact: false }).waitFor({ timeout: 15_000 })
-    await page.getByText(FIXTURE.markers.assistant(FIXTURE.turns), { exact: false }).waitFor({ timeout: 15_000 })
     expect(await page.locator('[data-chat-flow-kind="user"]').count()).toBe(0)
     const rows = page.getByRole('button', { name: /Open in Chat/ })
-    await rows.first().waitFor({ timeout: 15_000 })
+    expect(await rows.count()).toBe(FIXTURE.turns)
     const texts = await rows.allTextContents()
-    expect(texts).toHaveLength(FIXTURE.turns)
     expect(texts[0]).toContain(`Turn ${FIXTURE.turns}`)
     expect(texts.at(-1)).toContain('Turn 1')
     expect(tripwire.pageErrors).toEqual([])
   })
 
-  it('opens Chat at the chosen turn and keeps that selection after reload', async () => {
-    onTestFailed(() => saveFailureShot(page, 'web-e2e-summary-open-turn'))
+  it('opens Chat at the chosen turn and keeps Chat selected after reload', async () => {
+    onTestFailed(() => saveFailureShot(page, 'web-e2e-summary-trajectory-open-turn'))
     await page.getByRole('button', { name: new RegExp(FIXTURE.markers.user(1)) }).click()
     const chatTab = page.getByRole('tab', { name: 'Chat', exact: true })
     await expect.poll(() => chatTab.getAttribute('aria-selected'), { timeout: 15_000 }).toBe('true')

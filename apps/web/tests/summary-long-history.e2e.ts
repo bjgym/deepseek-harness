@@ -1,6 +1,6 @@
-// Browser coverage for a long stored Session opened through the shipped
-// Summary-first path: the full turn outline renders without a transcript, and
-// selecting old rows loads the corresponding Chat history on demand.
+// Browser coverage for a long stored Session: Chat opens by default, while the
+// Summary list inside Trajectory renders the full turn outline without a
+// transcript and lets old rows load the corresponding Chat history on demand.
 import type { Browser, Page } from 'playwright'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
@@ -31,18 +31,25 @@ async function openSeededSession(page: Page): Promise<void> {
   await results.click()
 }
 
+async function openTrajectorySummary(page: Page): Promise<void> {
+  await page.getByRole('tab', { name: 'Trajectory', exact: true }).click()
+  const summary = page.getByRole('button', { name: 'Summary', exact: true })
+  if (await summary.count() > 0) await summary.click()
+  await page.getByRole('button', { name: /Open in Chat/ }).first().waitFor({ timeout: 30_000 })
+}
+
 function chatUserRow(page: Page, turn: number) {
   return page.locator('[data-chat-flow-kind="user"]').filter({ hasText: FIXTURE.markers.user(turn) })
 }
 
-describe('web e2e: summary-first long history', () => {
+describe('web e2e: summary inside trajectory for long history', () => {
   let scaffold: WebScaffold
   let browser: Browser
   let page: Page
   let tripwire: ReturnType<typeof watchConsole>
 
   beforeAll(async () => {
-    scaffold = await launchWebScaffold({ defaultView: 'summary' })
+    scaffold = await launchWebScaffold({})
     await seedSession(scaffold, FIXTURE.log, SEED_ID)
     browser = await chromium.launch()
     page = await newEnglishPage(browser, 900)
@@ -57,11 +64,11 @@ describe('web e2e: summary-first long history', () => {
     await scaffold?.close()
   })
 
-  it('shows all 150 turns newest-first on Summary without rendering Chat', async () => {
+  it('shows all 150 turns newest-first on the Trajectory Summary without rendering Chat', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-summary-long-default'))
-    const summary = page.getByRole('tab', { name: 'Summary', exact: true })
-    await summary.waitFor({ timeout: 30_000 })
-    expect(await summary.getAttribute('aria-selected')).toBe('true')
+    expect(await page.getByRole('tab', { name: 'Chat', exact: true }).getAttribute('aria-selected')).toBe('true')
+    expect(await page.getByRole('tab', { name: 'Summary', exact: true }).count()).toBe(0)
+    await openTrajectorySummary(page)
     const rows = page.getByRole('button', { name: /Open in Chat/ })
     await expect.poll(() => rows.count(), { timeout: 30_000 }).toBe(TURNS)
     const texts = await rows.allTextContents()
@@ -81,7 +88,7 @@ describe('web e2e: summary-first long history', () => {
     const oldestJumpMs = Date.now() - started
     console.info(`SUMMARY_LONG_JUMP ${JSON.stringify({ turn: 1, oldestJumpMs })}`)
 
-    await page.getByRole('tab', { name: 'Summary', exact: true }).click()
+    await openTrajectorySummary(page)
     await expect.poll(() => page.getByRole('button', { name: /Open in Chat/ }).count(), { timeout: 30_000 }).toBe(TURNS)
     const resumed = Date.now()
     await page.getByRole('button', { name: new RegExp(FIXTURE.markers.user(50)) }).click()
@@ -91,7 +98,7 @@ describe('web e2e: summary-first long history', () => {
     expect(tripwire.pageErrors).toEqual([])
   })
 
-  it('restores the long Summary after a reload while Chat remains the stored view', async () => {
+  it('reopens the long Summary inside Trajectory after reload while Chat remains the stored view', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-summary-long-reload'))
     const warningStart = tripwire.warnings.length
     await page.reload({ waitUntil: 'load' })
@@ -104,7 +111,7 @@ describe('web e2e: summary-first long history', () => {
     ).toBe('true')
     await expect.poll(() => chatUserRow(page, TURNS).count(), { timeout: 60_000 }).toBeGreaterThan(0)
 
-    await page.getByRole('tab', { name: 'Summary', exact: true }).click()
+    await openTrajectorySummary(page)
     const rows = page.getByRole('button', { name: /Open in Chat/ })
     await expect.poll(() => rows.count(), { timeout: 30_000 }).toBe(TURNS)
     const texts = await rows.allTextContents()

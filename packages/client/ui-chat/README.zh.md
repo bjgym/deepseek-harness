@@ -35,9 +35,9 @@ kind: "package-reference"
 <a id="conversation-views"></a>
 ## 会话视图
 
-本包注册两个 `conversation.view` 条目：Summary 与 Chat。Summary 是 Session 没有已保存偏好时的出厂默认 View，shell 的 `defaultView` Config 字段可以指定其他已注册 View；Summary 读取 Host [turnOutline](../../session/session-turn-outline/README.zh.md) projection，而不是 Chat target snapshot，并按从新到旧的顺序列出轮次，只显示有界的提示与回复预览。点击某一行会通过 `turn` 焦点类型在对应轮次选择 Chat；未加载的轮次由 Chat 现有 loader 分页加载。Summary 不渲染 reasoning 或工具详情行。继承历史折叠时，Summary 使用已加载的 Chat 轮次，而不是整日志 outline。
+本包注册 Chat 作为一个 `conversation.view` 条目，并把 Chat 拥有的 Summary 列表贡献给 [ui-trajectory](../ui-trajectory/README.zh.md) 声明的 `conversation.trajectory.summary` 席位。Chat 是 Session 没有已保存偏好时的出厂默认 View，shell 的 `defaultView` Config 字段可以指定其他已注册 View。Summary 列表读取 Host [turnOutline](../../session/session-turn-outline/README.zh.md) projection，而不是 Chat target snapshot，并按从新到旧的顺序列出轮次，只显示有界的提示与回复预览。点击某一行会通过 `turn` 焦点类型在对应轮次选择 Chat；未加载的轮次由 Chat 现有 loader 分页加载。Summary 不渲染 reasoning 或工具详情行。继承历史折叠时，Summary 使用已加载的 Chat 轮次，而不是整日志 outline。Trajectory 视图通过“摘要”工具栏动作打开 Summary，并通过“返回轨迹”返回。
 
-Chat 仍是详细 transcript，并接受 `turn` 焦点类型。[shell View 规则](../ui-conversation/README.zh.md#shell-and-standard-props)负责选择与 fallback；本包提供这两个 View。Session 打开提示或错误会替代列表显示，没有可用轮次摘要时显示空状态。
+Chat 仍是详细 transcript，并接受 `turn` 焦点类型。[shell View 规则](../ui-conversation/README.zh.md#shell-and-standard-props)负责选择与 fallback；本包注册 Chat，并贡献 Trajectory 内的摘要席位。Session 打开提示或错误会替代列表显示，没有可用轮次摘要时显示空状态。
 
 <a id="reference-previews"></a>
 ## 引用预览

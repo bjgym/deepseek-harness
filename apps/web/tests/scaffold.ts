@@ -456,11 +456,10 @@ export interface LaunchOptions {
   harnessHome?: string
   /**
    * Conversation View a Session opens in when it has no stored selection.
-   * Scenarios written against the raw Chat transcript pin `'chat'`, which is
-   * this scaffold's default; scenarios covering the shipped Summary-first
-   * opening pass `'summary'`.
+   * Scenarios pin `'chat'` unless they exercise another registered View; the
+   * shipped default is Chat.
    */
-  defaultView?: 'summary' | 'chat'
+  defaultView?: 'chat' | 'trajectory'
 }
 
 /** Dispose the booted tree and remove the owned temp roots and overlay file, reporting every independent cleanup failure. */
@@ -625,7 +624,7 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
     ...mode === 'record' || options.deepSeekMissingCredential === true
       ? []
       : [{ id: 'agent-default-model', config: { provider: 'deepseek-official', model: 'deepseek-v4-flash' } }],
-    ...options.defaultView === 'summary' ? [] : [{ id: 'ui-conversation', config: { defaultView: 'chat' } }],
+    { id: 'ui-conversation', config: { defaultView: options.defaultView ?? 'chat' } },
     ...extraOverlayPatches,
     { id: 'agent-preset-registry', config: { default: 'standard' } },
     { id: 'session-persistence-jsonl', config: { root: persistenceRoot } },

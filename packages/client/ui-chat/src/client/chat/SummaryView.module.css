@@ -22,6 +22,8 @@
   overflow-y: auto;
   overscroll-behavior-y: none;
   padding: 16px calc(var(--dsh-composer-side-clearance) + 16px);
+  /* Trajectory hosts this list over the floating composer; keep the oldest row reachable. */
+  padding-bottom: calc(16px + var(--dsh-composer-height, 0px));
 }
 
 .column {

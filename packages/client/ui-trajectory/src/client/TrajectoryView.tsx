@@ -146,11 +146,12 @@ function requestNodeIndex(snapshot: TrajectorySnapshot, focus: { readonly turn: 
 
 export function TrajectoryView({
   useSession, useTrajectory, useDuration, watchToolResult, loadOlder, loadImage, setActualDuration,
-  viewRequest, completeViewRequest, renderSlot, t, jsonStringWrapping,
+  viewRequest, completeViewRequest, openView, renderSlot, t, jsonStringWrapping,
 }: ConvViewProps
-  & Pick<PropsRenderSlots<'conversation.trajectory.images'>, 'renderSlot'>
+  & Pick<PropsRenderSlots<'conversation.trajectory.images' | 'conversation.trajectory.summary'>, 'renderSlot'>
   & InjectFace<TrajectoryViewInjected>
   & PropsLocale<'trajectory'>) {
+  const [summaryOpen, setSummaryOpen] = useState(false)
   const [collapsedTurns, setCollapsedTurns] = useState<ReadonlySet<number>>(EMPTY_TURN_IDS)
   const [collapsedAssistants, setCollapsedAssistants] =
     useState<ReadonlySet<string>>(EMPTY_RECORD_IDS)
@@ -574,6 +575,8 @@ export function TrajectoryView({
   return (
     <div className={css.root} data-conversation-composer-overlay="">
       <TrajectoryToolbar
+        summaryOpen={summaryOpen}
+        onSummaryChange={setSummaryOpen}
         actualDuration={actualDuration}
         onActualDurationChange={handleActualDurationChange}
         actualTime={actualTime}
@@ -588,55 +591,59 @@ export function TrajectoryView({
         onSearchQueryChange={setSearchQuery}
         t={t}
       />
-      <TrajectoryTimeline
-        t={t}
-        turns={timelineTurns}
-        mode={timelineMode}
-        range={timelineRange}
-        hasEarlierRecords={hasOlderHistory}
-        onLoadEarlier={loadEarlierHistory}
-        selectedIndex={selectedTimelineIndex}
-        searchMatchIndexes={searchMatchIndexes}
-        onRangeChange={handleTimelineRangeChange}
-        onRecordSelect={handleTimelineRecordSelect}
-        onRecordFocus={handleTimelineRecordFocus}
-      />
-      <div className={css.ledger}>
-        <TrajectoryTable
-          t={t}
-          watchToolResult={watchToolResult}
-          stringWrapping={jsonStringWrapping === undefined ? undefined : {
-            ...jsonStringWrapping,
-            label: t('record.wrapLines'),
-          }}
-          renderSlot={renderSlot}
-          loadImage={loadImage}
-          requestNumbers={requestNumbers}
-          turns={timelineTurns}
-          streamingCells={streamingCells}
-          timelineFocusIndexes={timelineFocusIndexes}
-          searchMatchIndexes={searchMatchIndexes}
-          onSelectedIndexChange={setSelectedTimelineIndex}
-          onRecordSelect={handleRecordSelect}
-          recordSelection={timelineRecordSelection}
-          recordFocus={timelineRecordFocus}
-          historyLoading={historyLoading}
-          olderHistoryLoading={olderHistoryLoading}
-          historyStartSeq={historyBaseSeq}
-          hasOlderRecords={hasOlderHistory}
-          onLoadOlder={loadEarlierHistory}
-          onClearSelection={clearTimelineSelection}
-          collapsedTurns={collapsedTurns}
-          onToggleTurn={toggleTurn}
-          collapsedAssistants={collapsedAssistants}
-          onToggleAssistant={toggleAssistant}
-          collapsedTools={collapsedTools}
-          onToggleTool={toggleTool}
-          inspectCallId={inspectCallId}
-          inspectRequest={inspectRequestFocus}
-          onInspectApplied={completeViewRequest}
-        />
-      </div>
+      {summaryOpen
+        ? <div className={css.summary}>{renderSlot('conversation.trajectory.summary', { openView })}</div>
+        : <>
+          <TrajectoryTimeline
+            t={t}
+            turns={timelineTurns}
+            mode={timelineMode}
+            range={timelineRange}
+            hasEarlierRecords={hasOlderHistory}
+            onLoadEarlier={loadEarlierHistory}
+            selectedIndex={selectedTimelineIndex}
+            searchMatchIndexes={searchMatchIndexes}
+            onRangeChange={handleTimelineRangeChange}
+            onRecordSelect={handleTimelineRecordSelect}
+            onRecordFocus={handleTimelineRecordFocus}
+          />
+          <div className={css.ledger}>
+            <TrajectoryTable
+              t={t}
+              watchToolResult={watchToolResult}
+              stringWrapping={jsonStringWrapping === undefined ? undefined : {
+                ...jsonStringWrapping,
+                label: t('record.wrapLines'),
+              }}
+              renderSlot={renderSlot}
+              loadImage={loadImage}
+              requestNumbers={requestNumbers}
+              turns={timelineTurns}
+              streamingCells={streamingCells}
+              timelineFocusIndexes={timelineFocusIndexes}
+              searchMatchIndexes={searchMatchIndexes}
+              onSelectedIndexChange={setSelectedTimelineIndex}
+              onRecordSelect={handleRecordSelect}
+              recordSelection={timelineRecordSelection}
+              recordFocus={timelineRecordFocus}
+              historyLoading={historyLoading}
+              olderHistoryLoading={olderHistoryLoading}
+              historyStartSeq={historyBaseSeq}
+              hasOlderRecords={hasOlderHistory}
+              onLoadOlder={loadEarlierHistory}
+              onClearSelection={clearTimelineSelection}
+              collapsedTurns={collapsedTurns}
+              onToggleTurn={toggleTurn}
+              collapsedAssistants={collapsedAssistants}
+              onToggleAssistant={toggleAssistant}
+              collapsedTools={collapsedTools}
+              onToggleTool={toggleTool}
+              inspectCallId={inspectCallId}
+              inspectRequest={inspectRequestFocus}
+              onInspectApplied={completeViewRequest}
+            />
+          </div>
+        </>}
     </div>
   )
 }

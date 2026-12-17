@@ -5171,7 +5171,7 @@ it('does not infer menu targets from links or data attributes inside a plugin fl
   expect(h.props.resolveFilePath).not.toHaveBeenCalled()
 })
 
-describe('Summary View', () => {
+describe('Summary list', () => {
   it('renders newest Turn summaries first and opens Chat at the selected Turn', () => {
     const h = makeHarness()
     h.setOutline([
@@ -5199,7 +5199,7 @@ describe('Summary View', () => {
 })
 
 describe('Chat View Turn focus', () => {
-  it('loads an unloaded Turn addressed by a Summary row and consumes the request', async () => {
+  it('loads an unloaded Turn addressed by a summary list row and consumes the request', async () => {
     const later = [userInTurn(8, 'third prompt', 3), assistant(9, 'third response', 3)]
     const h = makeHarness({ nodes: later }, { hasMore: true })
     h.setOutline([
