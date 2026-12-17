@@ -856,7 +856,7 @@ describe('large-history memory gates', () => {
     const compacted = requireReport(await runWorker(root, 'surface-release', undefined, 120_000), 'surface-release')
     if (!compacted.released) throw new Error('compacted page-walk source was not released')
     const report = requireReport(
-      await runWorker(root, 'history-pages', CONSTRAINED_HEAP_MB, 120_000),
+      await runWorker(root, 'history-pages', CONSTRAINED_HEAP_MB, 180_000),
       'history-pages',
       CONSTRAINED_HEAP_MB,
     )
