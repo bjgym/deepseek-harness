@@ -17,7 +17,7 @@ import {
   resolveTargetPolicy,
 } from '@deepseek-ai/dsh-compaction-basic/src/config.ts'
 import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
-import LlmRuntime, { createUserMessage, type ToolCallId, CONTEXT_WINDOW_EXCEEDED_CODE, createSystemMessage, createToolResultMessage, LlmAdapter , createMessage } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createUserMessage, type ToolCallId, CONTEXT_WINDOW_EXCEEDED_CODE, createSystemMessage, createToolResultMessage, LlmAdapter, LlmError, createMessage } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {
   ContentBlock,
@@ -299,6 +299,34 @@ class TestCompactionEngine extends BasicCompactionEngine {
       maxTokens: 123,
       ...this.usage === undefined ? {} : { usage: this.usage },
     }
+  }
+}
+
+class RequestLimitCompaction extends TestCompactionEngine {
+  constructor(
+    ctx: Context,
+    config: BasicCompactionConfig,
+    private readonly failures: number,
+    private readonly failureCode: 'REQUEST_TOO_LARGE' | 'CONTEXT_WINDOW_EXCEEDED' = 'REQUEST_TOO_LARGE',
+  ) {
+    super(ctx, config)
+  }
+
+  override async summarize(
+    input: SummarizationInput,
+    agent: Agent,
+    signal?: AbortSignal,
+  ): ReturnType<TestCompactionEngine['summarize']> {
+    if (this.calls.length < this.failures) {
+      this.calls.push({ input, signal })
+      throw this.failureCode === 'REQUEST_TOO_LARGE'
+        ? new LlmError('summary request is too large', 'REQUEST_TOO_LARGE', {
+          requestBytes: 2_000,
+          maxRequestBytes: 1_600,
+        })
+        : new LlmError('summary context window is too small', 'CONTEXT_WINDOW_EXCEEDED')
+    }
+    return super.summarize(input, agent, signal)
   }
 }
 
@@ -1308,6 +1336,74 @@ describe('compaction region transaction', () => {
     expect(session.surface.nodes).toEqual(before)
     expect(session.snapshotEvents().findLast(event => event.type === 'compaction/end')?.data)
       .toMatchObject({ error: 'summary unavailable' })
+  })
+
+  it('shrinks an over-limit summary range and commits once without another provider send', async () => {
+    const compact = new RequestLimitCompaction(fixtureCtx, {
+      auto: false,
+      headroomTokens: 0,
+      maxTokens: 8192,
+    }, 1)
+    const session = await conversation(fixtureCtx, 4)
+    const nodes = session.surface.nodes
+    const before = nodes.slice(0, 5)
+
+    const result = await compact.compactRegion(
+      before[0]!,
+      before[4]!,
+      agent(session, MODEL),
+      SIGNAL,
+    )
+
+    expect(compact.calls).toHaveLength(2)
+    expect(result.shadowedSeqs.length).toBeGreaterThan(0)
+    expect(result.shadowedSeqs.length).toBeLessThan(before.length)
+    expect(compact.calls[1]!.input.messages.length)
+      .toBeLessThan(compact.calls[0]!.input.messages.length)
+    expect(session.snapshotEvents().filter(event => event.type === 'compaction/start')).toHaveLength(1)
+    expect(session.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(true)
+  })
+
+  it('preserves a structured request-limit failure when no smaller balanced summary range fits', async () => {
+    const compact = new RequestLimitCompaction(fixtureCtx, { auto: false }, 99)
+    const session = await conversation(fixtureCtx, 2)
+    const nodes = session.surface.nodes
+
+    await expect(compact.compactRegion(
+      nodes[0]!,
+      nodes[nodes.length - 1]!,
+      agent(session, MODEL),
+    )).rejects.toMatchObject({ code: 'REQUEST_TOO_LARGE', failure: { maxRequestBytes: 1_600 } })
+    expect(compact.calls.length).toBeGreaterThan(1)
+    expect(compact.calls.length).toBeLessThan(8)
+    expect(compact.calls.at(-1)!.input.messages.length)
+      .toBeLessThan(compact.calls[0]!.input.messages.length)
+    expect(session.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(false)
+    expect(session.snapshotEvents().findLast(event => event.type === 'compaction/end')?.data)
+      .toMatchObject({ error: expect.stringContaining('summary request is too large') as string })
+  })
+
+  it('shrinks a summary that exceeds the context window', async () => {
+    const compact = new RequestLimitCompaction(
+      fixtureCtx,
+      { auto: false, headroomTokens: 0, maxTokens: 8192 },
+      1,
+      'CONTEXT_WINDOW_EXCEEDED',
+    )
+    const session = await conversation(fixtureCtx, 4)
+    const nodes = session.surface.nodes
+
+    const result = await compact.compactRegion(
+      nodes[0]!,
+      nodes[4]!,
+      agent(session, MODEL),
+      SIGNAL,
+    )
+
+    expect(compact.calls).toHaveLength(2)
+    expect(result.shadowedSeqs.length).toBeGreaterThan(0)
+    expect(result.shadowedSeqs.length).toBeLessThan(nodes.slice(0, 5).length)
+    expect(session.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(true)
   })
 
   it('stringifies non-Error failures in the durable end bracket', async () => {

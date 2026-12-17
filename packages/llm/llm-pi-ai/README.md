@@ -49,6 +49,7 @@ Each profile may set a `retryPolicy`; omission uses normal mode with five retrie
         requestImageMaxDimension: 3000  # override catalog width and height limits
         requestImageMaxBytes: 1048576   # hard per-image cap before allocation
         requestImageBudgetCount: 20     # fixed number of equal budget shares
+        maxRequestBytes: 33554432       # complete serialized JSON body cap
         maxRequestImageBytes: 20971520   # accumulated base64 payload
         maxRequestImages: 50             # retained image occurrences
         imageOffloadCountQuantum: 10     # oldest images offloaded per count overflow
@@ -91,6 +92,7 @@ Each profile may set a `retryPolicy`; omission uses normal mode with five retrie
 | `requestImageMaxDimension` | Catalog limit for each dimension, or 2000 px if missing | Sets the maximum width and height of each request image to the same value |
 | `requestImageMaxBytes` | catalog base64 cap converted to raw bytes; otherwise `1 MiB` | Hard per-image cap before allocation; an explicit value overrides the catalog cap |
 | `requestImageBudgetCount` | `20` | Fixed divisor of the aggregate image budget; independent of retained image count |
+| `maxRequestBytes` | `32 MiB` | Complete serialized JSON request-body cap including system prompt, tools, images, and JSON overhead; a larger provider payload fails with `REQUEST_TOO_LARGE` before dispatch, and the default retry policy does not retry it |
 | `maxRequestImageBytes` | `20 MiB` | Aggregate base64 image-payload bound; a request whose retained images exceed it fails with `IMAGE_OFFLOAD_REQUIRED` |
 | `maxRequestImages` | `50` | Retained request-image count bound; a request whose retained images exceed it fails with `IMAGE_OFFLOAD_REQUIRED`. The default follows Azure OpenAI's 50-image limit; raise it on routes whose provider accepts more images |
 | `imageOffloadCountQuantum` | `10`, capped at `maxRequestImages` | Oldest images offloaded per count overflow |
@@ -290,7 +292,7 @@ Recorded response content appends to the next request and does not invalidate it
 
 These limits define where the adapter stops and future work begins. They are current package constraints, not a general pi-ai comparison or a task backlog.
 
-- **`maxRequestImageBytes` counts base64 image payload only** — text, tools, descriptors, and JSON structure ride outside the bound, so it must sit below the gateway's request-body cap with headroom.
+- **`maxRequestImageBytes` counts base64 image payload only** — text, tools, descriptors, and JSON structure ride outside that image bound; set `maxRequestBytes` to the gateway's complete-body limit with headroom. The complete-body check runs in pi-ai's payload hook before HTTP dispatch; routes or transports outside that hook are not bounded by it.
 - **The byte bound has no removal quantum** — at `maxRequestImageBytes`, every new image offloads the minimum oldest prefix, so prompt-cache reuse restarts from that point on each image-adding request.
 - **A sign-in lives only in the process that started it** — an authorization attempt is not durable, so reloading the page mid-login abandons it and the human starts over. Signing out is `deleteRecord` on the stored record, which forgets it locally without telling the issuer.
 - **OpenAI offers no ChatGPT sign-in** — pi-ai's Sign in with ChatGPT identifies the installation to OpenAI with a stable UUID the app supplies, and the harness keeps no installation ID meant for a third-party account sign-in; the `openai` route signs in with an API key.

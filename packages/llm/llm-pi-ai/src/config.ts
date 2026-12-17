@@ -49,6 +49,8 @@ import { buildProvider, supportedProtocols } from './provider.ts'
 
 /** Default maximum idle interval while an adapter stream read is outstanding. */
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000
+/** Default serialized request-body byte limit; leaves room for aggregate images plus tools and JSON overhead. */
+export const DEFAULT_MAX_REQUEST_BYTES = 32 * 1024 * 1024
 
 /**
  * Default cap on aggregate base64 image payload, excluding text, tools, and
@@ -185,6 +187,12 @@ export interface PiAiProviderProfile {
   /** Maximum provider idle time while one stream read is outstanding. */
   streamIdleTimeoutMs?: number
   /**
+   * Maximum serialized JSON request-body bytes accepted before provider dispatch.
+   * The limit covers the complete provider payload (system prompt, tools, images,
+   * and message JSON); exceedance fails with `REQUEST_TOO_LARGE` without a request.
+   */
+  maxRequestBytes?: number
+  /**
    * Maximum base64-encoded image payload per request. When a request's
    * accumulated images exceed it, the oldest images are replaced by text
    * placeholders until the request fits, so a long session keeps completing
@@ -230,6 +238,8 @@ export interface ResolvedPiAiProviderProfile
   apiKeyEnv?: CredentialRef
   /** Positive finite provider-idle interval after defaulting. */
   streamIdleTimeoutMs: number
+  /** Positive serialized request-body byte limit after defaulting. */
+  maxRequestBytes: number
   /** Positive request-level base64 image payload bound after defaulting. */
   maxRequestImageBytes: number
   /** Positive request-level retained image count bound after defaulting. */
@@ -401,6 +411,7 @@ const profile = z.object({
   timeoutMs: z.natural(),
   websocketConnectTimeoutMs: z.natural(),
   streamIdleTimeoutMs: z.number().min(Number.MIN_VALUE).max(MAX_TIMER_DELAY_MS).default(DEFAULT_STREAM_IDLE_TIMEOUT_MS),
+  maxRequestBytes: z.number().step(1).min(1).default(DEFAULT_MAX_REQUEST_BYTES),
   maxRequestImageBytes: z.number().step(1).min(1).default(DEFAULT_MAX_REQUEST_IMAGE_BYTES),
   maxRequestImages: z.number().step(1).min(1).default(DEFAULT_MAX_REQUEST_IMAGES),
   imageOffloadCountQuantum: z.number().step(1).min(1),
@@ -533,6 +544,10 @@ export function resolveProfiles(
     if (!Number.isSafeInteger(maxRequestImageBytes) || maxRequestImageBytes <= 0) {
       throw new Error(`llm-pi-ai: provider "${provider}" maxRequestImageBytes must be a positive integer`)
     }
+    const maxRequestBytes = source.maxRequestBytes ?? DEFAULT_MAX_REQUEST_BYTES
+    if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes <= 0) {
+      throw new Error(`llm-pi-ai: provider "${provider}" maxRequestBytes must be a positive safe integer`)
+    }
     const requestImageBudgetCount = source.requestImageBudgetCount ?? DEFAULT_REQUEST_IMAGE_BUDGET_COUNT
     if (!Number.isSafeInteger(requestImageBudgetCount) || requestImageBudgetCount <= 0) {
       throw new Error(`llm-pi-ai: provider "${provider}" requestImageBudgetCount must be a positive safe integer`)
@@ -607,6 +622,7 @@ export function resolveProfiles(
       displayName,
       ...apiKeyEnv === undefined ? {} : { apiKeyEnv: credentialRef(apiKeyEnv) },
       streamIdleTimeoutMs,
+      maxRequestBytes,
       maxRequestImageBytes,
       maxRequestImages,
       imageOffloadCountQuantum,

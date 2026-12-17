@@ -10,6 +10,7 @@ import type { Context, Events } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { z as zod } from 'zod'
 import type { Agent, RequestErrorAction } from '@deepseek-ai/dsh-agent'
+import { REQUEST_TOO_LARGE_CODE } from '@deepseek-ai/dsh-llm'
 import type { LlmFailure, ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -195,6 +196,9 @@ export async function apply(ctx: Context, config: Config = {}, internals: RetryI
     if (policy === undefined) return next()
     const llmRetryProjectionHandle = await projectionReady
     if (signal.aborted || ctx.fiber.uid === null || lifetime.signal.aborted) return
+    // An unchanged oversized request is deterministic; only a downstream
+    // recovery that records durable progress (such as compaction) may retry it.
+    if (failure.code === REQUEST_TOO_LARGE_CODE) return next()
     if (policy.mode === 'always') {
       const fusedSignal = AbortSignal.any([signal, lifetime.signal])
       // The loop and plugin lifetime stay open until delegated recovery settles.

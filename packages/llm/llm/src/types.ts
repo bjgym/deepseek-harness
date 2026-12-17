@@ -63,6 +63,13 @@ export interface LlmFailure {
    * selected occurrences in an `image/offload` event and retries the step.
    */
   readonly offloadImages?: number
+  /**
+   * Serialized JSON request-body bytes measured before dispatch. Present with
+   * `REQUEST_TOO_LARGE`.
+   */
+  readonly requestBytes?: number
+  /** Route's configured serialized request-body byte limit. Present with `REQUEST_TOO_LARGE`. */
+  readonly maxRequestBytes?: number
 }
 
 /** Plain text visible to the end user. */
@@ -456,6 +463,8 @@ export interface LlmResolvedModelInfo extends LlmModelInfo {
   context?: LlmModelContext
   /** Adapter-configured per-request output cap materialized when callers omit one. */
   defaultMaxTokens?: number
+  /** Route-configured serialized request-body byte limit, when the adapter enforces one. */
+  maxRequestBytes?: number
   /** Adapter-owned selectable reasoning levels when exposed. */
   reasoning?: LlmModelReasoningInfo
   /** Declared mid-conversation system prompt handling; absent means only a leading system message is read. */

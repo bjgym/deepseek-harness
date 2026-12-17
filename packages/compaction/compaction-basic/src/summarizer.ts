@@ -89,6 +89,22 @@ export type SummaryResult = {
 )
 
 /**
+ * Resolve the provider/model that receives a summarization request.
+ * @param config - compaction policy with optional explicit summary route fields.
+ * @param conversation - conversation route to inherit when no summary route is configured.
+ * @returns the configured route, the inherited conversation route, or `undefined` when neither exists.
+ */
+export function resolveSummaryTarget(
+  config: { readonly summarizationProvider: string; readonly summarizationModel: string },
+  conversation: SummaryRoute | undefined,
+): SummaryRoute | undefined {
+  const configured = config.summarizationProvider.length === 0
+    ? undefined
+    : { provider: config.summarizationProvider, model: config.summarizationModel }
+  return configured ?? conversation
+}
+
+/**
  * Run the default cache-reusing `ctx.llm.stream()` summarization call: replay
  * the conversation prefix, then append the compaction instruction as the final
  * user message so the provider's warm prefix cache is reused.
@@ -108,10 +124,7 @@ export async function summarizeWithLlm(
   conversation: SummaryRoute | undefined,
   signal?: AbortSignal,
 ): Promise<SummaryResult> {
-  const configured = config.summarizationProvider.length === 0
-    ? undefined
-    : { provider: config.summarizationProvider, model: config.summarizationModel }
-  const target = configured ?? conversation
+  const target = resolveSummaryTarget(config, conversation)
   if (target === undefined) {
     throw new Error(
       'no provider/model available for summarization: set both BasicCompactionConfig summarization fields, route one request, or set both AgentOptions fields',

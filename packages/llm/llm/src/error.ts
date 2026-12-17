@@ -61,6 +61,7 @@ export const LLM_FAILURE_CODES = {
   REGISTRATION_DISPOSED: {},
   REQUEST_EXTENSION: {},
   REQUEST_HEADERS: {},
+  REQUEST_TOO_LARGE: {},
   SERVER: { retryChoice: true },
   STREAM_CLOSED: { retryChoice: true },
   TIMEOUT: { retryChoice: true },
@@ -234,3 +235,9 @@ export function isHarnessError(value: unknown): value is HarnessError {
  * the agent or summarizer retries with freshly derived input.
  */
 export const IMAGE_OFFLOAD_REQUIRED_CODE = 'IMAGE_OFFLOAD_REQUIRED' satisfies BuiltinLlmFailureCode
+
+/**
+ * Canonical provider-neutral code for a serialized model request that exceeds
+ * its route's configured byte budget before any provider transport call.
+ */
+export const REQUEST_TOO_LARGE_CODE = 'REQUEST_TOO_LARGE' satisfies BuiltinLlmFailureCode

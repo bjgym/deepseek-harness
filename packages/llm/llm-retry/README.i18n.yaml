@@ -9,8 +9,8 @@
   en: 3520978b6095ca72
   zh: 6c3d4db6528f8510
 /deepseek-ai-dsh-llm-retry/summary:
-  en: 215c17e795c11707
-  zh: c9f063f79ca8b78f
+  en: 745ce87ccbf558bb
+  zh: 0d5cfcf4b145ffa8
 /deepseek-ai-dsh-llm-retry/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
@@ -21,14 +21,14 @@
   en: 17f7e708d9daed6c
   zh: 6ebf99501110948a
 /deepseek-ai-dsh-llm-retry/use-this-package/minimal-configuration:
-  en: 1e711399b1c57456
-  zh: 59ca9ab7fa3287d3
+  en: 314be10787ac9622
+  zh: 0abfe70c31cb87fd
 /deepseek-ai-dsh-llm-retry/use-this-package/what-you-can-observe:
   en: 21267b22ad48e012
   zh: 521bfad2c2d8e418
 /deepseek-ai-dsh-llm-retry/use-this-package/failures-and-recovery:
-  en: 730567739a21a4d2
-  zh: 3ea222c68d960948
+  en: 5ea60a50cd4e4d2d
+  zh: a925feb3aa531dd3
 /deepseek-ai-dsh-llm-retry/understand-the-implementation:
   en: cef3289094f94c25
   zh: c7f40ff6e4e56de6
@@ -39,8 +39,8 @@
   en: 9b79cdd6597930e0
   zh: 0838f3efbc1e83ac
 /deepseek-ai-dsh-llm-retry/understand-the-implementation/recovery-flow:
-  en: 4ba0a3ef069bd416
-  zh: e1cf971729a8717c
+  en: 40e63787f8856443
+  zh: 30a8bd05136e3193
 /deepseek-ai-dsh-llm-retry/understand-the-implementation/waterfall-composition:
   en: 388e8db333e03cb1
   zh: 54b6446ac3584724
@@ -63,8 +63,8 @@
   en: 82d6bdfc0ec747ea
   zh: 14269c9dcd086611
 /deepseek-ai-dsh-llm-retry/known-limitations-and-deferred-work:
-  en: bef1baa545592b9c
-  zh: 61984a1e10de8294
+  en: 877373e1e9e137fa
+  zh: d3c22c5a1dd74a55
 /deepseek-ai-dsh-llm-retry/known-limitations-and-deferred-work/dev-note:
   en: add61ee91e4ae8e4
   zh: 3877c147b541b2c9

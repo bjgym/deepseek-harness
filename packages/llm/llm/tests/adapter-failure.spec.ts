@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { normalizeLlmFailure } from '../src/adapter-failure.ts'
+import { LlmError } from '../src/index.ts'
 
 describe('adapter failure normalization', () => {
   it('contains hostile non-Error coercion', () => {
@@ -64,5 +65,21 @@ describe('adapter failure normalization', () => {
     const error = new Error('provider failed')
     Object.defineProperty(error, 'message', { get() { throw new Error('message getter failed') } })
     expect(normalizeLlmFailure(error)).toEqual({ message: 'LLM adapter failed', code: 'UNKNOWN' })
+  })
+
+  it('preserves validated request-budget facts and rejects malformed limits', () => {
+    const failure = normalizeLlmFailure(new LlmError('too large', 'REQUEST_TOO_LARGE', {
+      requestBytes: 123,
+      maxRequestBytes: 100,
+    }))
+    expect(failure).toMatchObject({
+      code: 'REQUEST_TOO_LARGE', requestBytes: 123, maxRequestBytes: 100,
+    })
+    for (const field of ['requestBytes', 'maxRequestBytes'] as const) {
+      const malformed = new Error('too large') as Error & { failure: unknown; code: string }
+      malformed.failure = { message: 'too large', code: 'REQUEST_TOO_LARGE', [field]: 0 }
+      malformed.code = 'REQUEST_TOO_LARGE'
+      expect(normalizeLlmFailure(malformed)).toEqual({ message: 'too large', code: 'UNKNOWN' })
+    }
   })
 })

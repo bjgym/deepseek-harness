@@ -10,8 +10,9 @@ import { CompactionEngine, ManualCompactionError } from '@deepseek-ai/dsh-compac
 import type { CompactionResult, CompactionTrigger } from '@deepseek-ai/dsh-compaction'
 import type { EpochHeader, Session, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
-import { CONTEXT_WINDOW_EXCEEDED_CODE, LlmError } from '@deepseek-ai/dsh-llm'
-import type { LlmCallConfig } from '@deepseek-ai/dsh-llm'
+import { CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, REQUEST_TOO_LARGE_CODE } from '@deepseek-ai/dsh-llm'
+import type { LlmCallConfig, LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
+import type { TokenMeasurement } from '@deepseek-ai/dsh-token-meter'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type { Agent, ModelSelection, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
@@ -210,7 +211,7 @@ export class BasicCompactionEngine extends CompactionEngine {
         // recoverable: a failure returns it to the queue instead of losing it
         // behind `step/start`. The previous route summarizes the history.
         try {
-          const result = await this.compactPressure(agent, switched, signal, true)
+          const result = await this.compactPressure(agent, switched, signal, true, false)
           if (result !== null) logResult(result, 'model switch')
         } catch (error: unknown) {
           signal.throwIfAborted()
@@ -252,7 +253,8 @@ export class BasicCompactionEngine extends CompactionEngine {
       { agent, failure, signal },
       next,
     ) => {
-      if (failure.code !== CONTEXT_WINDOW_EXCEEDED_CODE || signal.aborted) return next()
+      if ((failure.code !== CONTEXT_WINDOW_EXCEEDED_CODE && failure.code !== REQUEST_TOO_LARGE_CODE)
+        || signal.aborted) return next()
       this.overflowAgents.set(agent.session, agent)
       const target = routedTarget(agent.session)
       if (target === undefined) return next()
@@ -272,7 +274,7 @@ export class BasicCompactionEngine extends CompactionEngine {
         // oxlint-disable-next-line typescript/no-unnecessary-condition -- the signal can abort while recovery is awaited.
         if (!signal.aborted && agent.session.surface.replaceGeneration > generation) {
           ctx.logger.warn(
-            `context-overflow compaction failed after durable surface progress: ${message}; `
+            `request-limit compaction failed after durable surface progress: ${message}; `
             + 'retrying from the replacement surface',
           )
           this.overflowRetries.set(agent, retries + 1)
@@ -280,7 +282,7 @@ export class BasicCompactionEngine extends CompactionEngine {
         }
         ctx.logger.warn(
           // oxlint-disable-next-line typescript/no-unnecessary-condition -- the signal can abort while recovery is awaited.
-          `context-overflow compaction failed: ${message}; ${signal.aborted
+          `request-limit compaction failed: ${message}; ${signal.aborted
             ? 'cancellation prevents retry'
             : 'preserving the original request error'}`,
         )
@@ -318,6 +320,40 @@ export class BasicCompactionEngine extends CompactionEngine {
       ? this.config
       : resolveTargetPolicy(this.config, target)
     return summarizeWithLlm(this.ctx, config, input, agent, target, signal)
+  }
+
+  /**
+   * Bound a summary range by the context window of the same routed model the
+   * conversation is already using. This applies only to the ordinary pressure
+   * path where the summary route and the measured route are identical; model
+   * switches, configured summary routes, and provider-detected overflows rely
+   * on the bounded shrink loop after an explicit request-limit failure.
+   * @param agent - agent whose answered route must match the measured route.
+   * @param target - routed provider/model being measured.
+   * @param policy - resolved policy for that target.
+   * @param info - already-resolved model metadata for that target.
+   * @param measurement - current conversation measurement.
+   * @param preflight - whether this is the ordinary pressure path that can preflight the summary budget.
+   * @returns maximum route-priced selected-region tokens, or `undefined` when the pre-check does not apply.
+   */
+  private async pressureSummaryBudget(
+    agent: Agent,
+    target: Pick<LlmCallConfig, 'provider' | 'model'>,
+    policy: ReturnType<typeof resolveTargetPolicy>,
+    info: LlmResolvedModelInfo,
+    measurement: TokenMeasurement,
+    preflight: boolean,
+  ): Promise<number | undefined> {
+    if (!preflight) return undefined
+    if (policy.summarizationProvider.length !== 0) return undefined
+    const contextWindow = info.context?.contextWindow
+    if (contextWindow === undefined || contextWindow <= policy.maxTokens) return undefined
+    const conversation = conversationTarget(agent, (await this.answeredRoute).stateOf(agent.session))
+    if (conversation?.provider !== target.provider || conversation.model !== target.model) return undefined
+    const inputBudget = Math.floor((contextWindow - policy.maxTokens) * 0.9) - 1024
+    if (inputBudget <= 0) return 0
+    const headerOverhead = Math.max(0, measurement.totalTokens - measurement.surfaceTokens)
+    return Math.max(0, inputBudget - headerOverhead)
   }
 
   /**
@@ -359,6 +395,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     header: EpochHeader,
     signal: AbortSignal,
     requireBelowThreshold: boolean,
+    preflightSummary = true,
   ): Promise<CompactionResult | null> {
     const target = header.config
     const policy = resolveTargetPolicy(this.config, target)
@@ -392,7 +429,26 @@ export class BasicCompactionEngine extends CompactionEngine {
 
     let result: CompactionResult | null = null
     for (let attempt = 0; attempt <= spec.compactionRetries; attempt += 1) {
-      const range = selectCompactableRange(agent.session, measurement, spec.retainTokens)
+      const maxShadowedTokens = await this.pressureSummaryBudget(
+        agent,
+        target,
+        policy,
+        info,
+        measurement,
+        preflightSummary,
+      )
+      let range = selectCompactableRange(
+        agent.session,
+        measurement,
+        spec.retainTokens,
+        maxShadowedTokens ?? Number.POSITIVE_INFINITY,
+      )
+      // A single always-included node may exceed the estimated summary budget;
+      // fall back to the ordinary range so the provider's pre-send guard and
+      // the bounded shrink loop decide whether a smaller prefix is possible.
+      if (range === null && maxShadowedTokens !== undefined) {
+        range = selectCompactableRange(agent.session, measurement, spec.retainTokens)
+      }
       if (range === null) {
         if (result === null && !requireBelowThreshold) return null
         throw new Error(

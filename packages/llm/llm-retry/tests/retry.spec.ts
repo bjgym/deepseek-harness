@@ -727,6 +727,32 @@ describe('provider-routed retry policy', () => {
     ])
   })
 
+  it('does not retry a deterministic request-size rejection under always mode', async () => {
+    const adapter = new ScriptedAdapter([
+      new LlmError('request body exceeds maxRequestBytes', 'REQUEST_TOO_LARGE', {
+        requestBytes: 200,
+        maxRequestBytes: 100,
+      }),
+      textResponse('must not be requested'),
+    ])
+    ;({ ctx: context } = await harness(adapter, { mock: alwaysConfig({ initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 }) }))
+    const agent = await context.agentLoop.create(brandString<SessionId>('retry-request-too-large'), {
+      provider: 'mock',
+      model: 'mock',
+    })
+
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'oversized' }], source: { kind: 'user' } }))
+    await waitForIdle(context, agent)
+
+    expect(adapter.requests).toHaveLength(1)
+    expect(agent.session.snapshotEvents().filter(event => event.type === 'llm/retry')).toEqual([])
+    expect(agent.session.snapshotEvents().filter(event => event.type === 'turn/end').at(-1)?.data.reason)
+      .toMatchObject({
+        kind: 'error',
+        error: { code: 'REQUEST_TOO_LARGE', requestBytes: 200, maxRequestBytes: 100 },
+      })
+  })
+
   it('keeps failed error text and partial output out of every retried model context', async () => {
     vi.useFakeTimers()
     const diagnostic = 'private provider diagnostic must not enter context'

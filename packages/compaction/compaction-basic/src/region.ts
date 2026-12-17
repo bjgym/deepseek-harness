@@ -17,7 +17,13 @@ import {
 } from '@deepseek-ai/dsh-compaction'
 import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
-import { createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
+import {
+  CONTEXT_WINDOW_EXCEEDED_CODE,
+  LlmError,
+  REQUEST_TOO_LARGE_CODE,
+  createUserMessage,
+  errorChain,
+} from '@deepseek-ai/dsh-llm'
 import type { Message, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { TokenMeasurement, TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { SessionSeq, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
@@ -110,12 +116,15 @@ function systemHead(session: Session, headSeq: SessionSeq): SessionEvent<'system
  * @param session - session supplying authoritative current surface positions.
  * @param measurement - unified pressure and surface measurement from the conversation meter.
  * @param retainTokens - minimum recent tail budget retained verbatim.
+ * @param maxShadowedTokens - optional maximum route-priced tokens in the selected range;
+ *   the range shortens toward the start to stay within a summarization request budget.
  * @returns the inclusive positional seq range to compact, or `null`.
  */
 export function selectCompactableRange(
   session: Session,
   measurement: TokenMeasurement,
   retainTokens: number,
+  maxShadowedTokens: number = Number.POSITIVE_INFINITY,
 ): { start: SessionSeq; end: SessionSeq } | null {
   const pricedNodes = measurement.nodes
   if (pricedNodes.length === 0) return null
@@ -144,6 +153,25 @@ export function selectCompactableRange(
     keepFromIdx -= 1
   }
   if (keepFromIdx <= firstIdx) return null
+
+  if (maxShadowedTokens !== Number.POSITIVE_INFINITY) {
+    const prefixTokens = new Array<number>(pricedNodes.length + 1).fill(0)
+    for (let index = 0; index < pricedNodes.length; index += 1) {
+      // oxlint-disable-next-line typescript/no-non-null-assertion
+      prefixTokens[index + 1] = prefixTokens[index]! + pricedNodes[index]!.tokens
+    }
+    while (keepFromIdx > firstIdx
+      // oxlint-disable-next-line typescript/no-non-null-assertion
+      && prefixTokens[keepFromIdx]! - prefixTokens[firstIdx]! > maxShadowedTokens) {
+      keepFromIdx -= 1
+      while (keepFromIdx > firstIdx
+        // oxlint-disable-next-line typescript/no-non-null-assertion
+        && !toolPairingBalancedBefore(session, surfaceNodes[keepFromIdx]!)) {
+        keepFromIdx -= 1
+      }
+    }
+    if (keepFromIdx <= firstIdx) return null
+  }
 
   // oxlint-disable-next-line typescript/no-non-null-assertion
   const first = surfaceNodes[firstIdx]!
@@ -372,6 +400,71 @@ function prepareCompaction(
   }
 }
 
+/** Maximum local request-size shrink attempts inside one open compaction transaction. */
+const MAX_FIT_ATTEMPTS = 6
+
+/** Whether a summarization failure reports a request limit rather than a provider outage. */
+function isRequestLimitError(error: unknown): error is LlmError {
+  return error instanceof LlmError
+    && (error.code === REQUEST_TOO_LARGE_CODE || error.code === CONTEXT_WINDOW_EXCEEDED_CODE)
+}
+
+/**
+ * Shrink an over-limit summary range toward its start while preserving a balanced
+ * end boundary. The original surface and transaction stay untouched; a failed
+ * provider-limit attempt never reaches the provider.
+ * @param dependencies - token meter and transaction dependencies.
+ * @param session - session supplying the current surface.
+ * @param prepared - range whose summary request exceeded a limit.
+ * @param error - structured request-limit failure from the summarizer.
+ * @returns a smaller validated preparation, or `undefined` when no smaller balanced prefix fits.
+ */
+function shrinkPreparedRange(
+  dependencies: RegionDependencies,
+  session: Session,
+  prepared: PreparedCompaction,
+  error: LlmError,
+): PreparedCompaction | undefined {
+  const currentTokens = prepared.shadowedRouteTokenCount
+  if (currentTokens <= 0) return undefined
+  let ratio = 0.5
+  const failure = error.failure
+  if (error.code === REQUEST_TOO_LARGE_CODE
+    && failure.requestBytes !== undefined
+    && failure.maxRequestBytes !== undefined
+    && failure.requestBytes > failure.maxRequestBytes) {
+    ratio = Math.min(0.75, Math.max(0.1, (failure.maxRequestBytes / failure.requestBytes) * 0.8))
+  }
+  const targetTokens = Math.floor(currentTokens * ratio)
+  if (targetTokens <= 0 || targetTokens >= currentTokens) return undefined
+
+  const nodes = prepared.measurement.nodes
+  let accumulated = 0
+  let endIdx = -1
+  for (let index = prepared.startIdx; index < prepared.endIdx; index += 1) {
+    // oxlint-disable-next-line typescript/no-non-null-assertion
+    accumulated += nodes[index]!.tokens
+    if (accumulated > targetTokens) break
+    endIdx = index
+  }
+  while (endIdx >= prepared.startIdx
+    // oxlint-disable-next-line typescript/no-non-null-assertion
+    && !toolPairingBalancedAfter(session, session.surface.nodes[endIdx]!)) {
+    endIdx -= 1
+  }
+  if (endIdx < prepared.startIdx) return undefined
+  try {
+    return prepareCompaction(
+      dependencies,
+      session,
+      // oxlint-disable-next-line typescript/no-non-null-assertion
+      validateSurfaceRegion(session, prepared.start, session.surface.nodes[endIdx]!),
+    )
+  } catch (_invalidShrunkRange) {
+    return undefined
+  }
+}
+
 /** Run the summarizer and frame its replacement checkpoint. */
 async function summarizeCompaction(
   dependencies: RegionDependencies,
@@ -383,6 +476,7 @@ async function summarizeCompaction(
   signal?: AbortSignal,
 ): Promise<SummarizedCompaction> {
   let summaryResult: SummaryResult
+  let fitAttempts = 0
   for (;;) {
     signal?.throwIfAborted()
     try {
@@ -391,6 +485,14 @@ async function summarizeCompaction(
     } catch (error: unknown) {
       if (signal?.aborted === true) throw error
       assertStable(dependencies, agent.session, prepared)
+      if (isRequestLimitError(error) && fitAttempts < MAX_FIT_ATTEMPTS) {
+        const shrunk = shrinkPreparedRange(dependencies, agent.session, prepared, error)
+        if (shrunk !== undefined) {
+          fitAttempts += 1
+          prepared = shrunk
+          continue
+        }
+      }
       if (!dependencies.recover(error, agent, prepared.shadowedSeqs, signal)) throw error
       prepared = prepareCompaction(dependencies, agent.session,
         validateSurfaceRegion(agent.session, prepared.start, prepared.end))

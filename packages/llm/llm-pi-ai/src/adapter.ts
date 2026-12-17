@@ -432,6 +432,7 @@ export class PiAiAdapter extends LlmAdapter {
       name: resolvedModel.name,
       inputModalities: [...resolvedModel.input],
       context: { contextWindow: resolvedModel.contextWindow },
+      maxRequestBytes: profile.maxRequestBytes,
       ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
       ...reasoningInfo(resolvedModel, defaultLevel),
       ...conversationUpdates(resolvedModel),
@@ -486,6 +487,7 @@ export class PiAiAdapter extends LlmAdapter {
       : AbortSignal.any([options.signal, consumer.signal])
     const streamIdleTimeoutMs = profile.streamIdleTimeoutMs
     using watchdog = idleWatchdog(upstream, streamIdleTimeoutMs, 'LLM_STREAM_IDLE_TIMEOUT')
+    let requestTooLarge: LlmError | undefined
 
     try {
       const containsImage = options.messages.some(message => contentHasImage(message.content))
@@ -520,6 +522,19 @@ export class PiAiAdapter extends LlmAdapter {
       let lastResponse: ProviderResponse | undefined
       const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey),
+        onPayload: (payload) => {
+          const requestBytes = Buffer.byteLength(JSON.stringify(payload), 'utf8')
+          if (requestBytes > profile.maxRequestBytes) {
+            requestTooLarge = new LlmError(
+              `pi-ai request body for provider "${options.provider}" model "${options.model}" is `
+              + `${requestBytes} bytes, exceeding maxRequestBytes ${profile.maxRequestBytes}`,
+              'REQUEST_TOO_LARGE',
+              { requestBytes, maxRequestBytes: profile.maxRequestBytes },
+            )
+            throw requestTooLarge
+          }
+          return undefined
+        },
         onResponse: (response) => { lastResponse = response },
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
@@ -537,6 +552,7 @@ export class PiAiAdapter extends LlmAdapter {
             exhausted = true
             return
           }
+          if (requestTooLarge !== undefined) throw requestTooLarge
           yield result.value
         }
       } finally {
@@ -549,6 +565,7 @@ export class PiAiAdapter extends LlmAdapter {
         }
       }
     } catch (error: unknown) {
+      if (requestTooLarge !== undefined) throw requestTooLarge
       if (timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT') !== undefined) {
         throw new LlmError(`pi-ai stream idle timeout after ${streamIdleTimeoutMs}ms`, 'TIMEOUT', { cause: error })
       }

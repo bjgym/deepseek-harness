@@ -36,7 +36,17 @@ append-only 的持久 Session 日志仍然是完整权威。Host 内存是工作
 - [`SessionQuery` 观察缓存](../../../../packages/session-query/session-query/README.zh.md#observation-cache)在压力为 `soft` 时驱逐每个未钉住的已准备 observation，在压力持续期间跳过缓存新 observation，并按需重新加载被驱逐的 Session。其 LRU 容量仍在正常运行时约束缓存。
 - compaction 淘汰的事件体只通过上述已提交且持久化的路径释放；压力切换不直接释放事件体。
 
-预算仍然是缓存与队列控制。不会以语义大小阈值拒绝任何合法记录。当前模型请求超出进程或 provider 能力时，错误在模型或上下文边界报告，Session 与其历史保持完整。
+预算仍然是 Session 存储的缓存与队列控制。不会以语义大小阈值拒绝或静默截断任何合法 Session 记录。`historyPageBytes` 仍是软页面预算：单条记录或 append-origin source 组超过预算时整体发送，崩溃规模的记录或组没有硬上限、引用或分块投递。该残余项明确记录以供验收，而不视为已有界。
+
+### Provider 请求上限与压缩
+
+模型请求在提供方边界受约束，而不是由 Gateway 帧上限兜底。每个 provider 路由都有 `maxRequestBytes`（默认 32 MiB）：DeepSeek 适配器在请求扩展合并后测量最终序列化 JSON 请求体，pi-ai 适配器在派发前的 `onPayload` 钩子中测量完整提供方载荷；两者都包括系统提示词、工具声明、图片与消息 JSON。超过路由上限时，在任何 HTTP 请求前抛出携带 `requestBytes` / `maxRequestBytes` 的 `REQUEST_TOO_LARGE` 错误。该 code 不是默认重试选项，`dsh-llm-retry` 也不会对它应用 always-mode 回退重试；只有记录持久进展的下游恢复（例如压缩）可以请求重试。`LlmResolvedModelInfo.maxRequestBytes` 把路由上限暴露给压缩；不经过 pi-ai payload 钩子的路由或传输仍不受这一硬保护。
+
+压缩对自己发出的摘要请求负责。普通压力压缩可以按同一路由模型的上下文与输出预留预检所选范围；任何以 `REQUEST_TOO_LARGE` 或 `CONTEXT_WINDOW_EXCEEDED` 形式失败的摘要请求，都会在同一个压缩事务内把所选范围向起点收缩，同时保持末端平衡边界并限制为最多六次本地尝试，复用同一事务与持久标记。其他路径（模型切换、配置的摘要路由、强制溢出与手动压缩）先从结构化失败中得知上下文上限，再收缩下一次本地尝试。`REQUEST_TOO_LARGE` 由适配器在提供方派发前拒绝，因此超限摘要尝试不会到达提供方；上下文上限失败可能来自提供方，并触发下一次更小尝试。若没有更小的平衡前缀能装下，则保留结构化上限错误且不写入检查点；Session 历史绝不被静默裁剪。
+
+### 未完成的 Assistant 输出
+
+提供方失败、取消与进程重启被区分为不同结果，未完成输出绝不进入模型历史。提供方失败把原始流写入 `assistant/attempt` 而不写 Assistant 消息；取消在存在输出时写入带 interrupted 标记的展示消息；崩溃使 Turn 以 `interrupted` 结束。Chat 与 Trajectory 在重试开始时清空可见草稿，并渲染暴露失败 code 与中断区别的重试行或中断行；Chat 的重试行也暴露流中失败原因。崩溃或提供方失败后不会自动续写，也不会把丢弃的部分文本拼入后续尝试：重试或继续由用户主动发起。失败的原始输出仍持久保留在模型记录之外，但重试后保留并展示该部分尝试尚未实现。这是内存修复之外的产品决策。
 
 ### 默认 Chat 与 Trajectory 内的摘要
 
@@ -48,7 +58,9 @@ append-only 的持久 Session 日志仍然是完整权威。Host 内存是工作
 
 [大历史内存门禁](../../implemented/testing/2026-12-16-large-history-memory-gates.zh.md)在 `benchmarks/session-open` 中扩展了受限堆下的页面遍历、surface 释放保留、保留对照，以及完整日志负向对照。`session-open` 基准在 128 MB old-space 限制下运行 25-turn 与 100-turn 固定 fixture。页面遍历对 100-turn fixture 报告 50 页、602 条记录，常驻堆增长保持在 8 MB 以内；释放场景报告 `released: true`，100-turn 保留对照多保留至少 64 MB 堆；完整日志对照以非零退出并报告致命堆错误。现有的受限 phase、first-history 与 Agent-resume 用例仍在同一基准中。
 
-[会话摘要浏览器场景](../../../../apps/web/tests/summary-conversation-view.e2e.ts)与[长历史摘要场景](../../../../apps/web/tests/summary-long-history.e2e.ts)覆盖默认打开 Chat、没有顶层 Summary 标签、Trajectory 内的 Summary 列表、最新优先的 Turn 行、打开 Summary 时不渲染 Chat transcript、在所选 Turn 打开 Chat，以及重载后保留该选择。`ui-conversation` 的视图选择测试覆盖已保存、配置默认、回退与钉住视图。Host 测试覆盖已存窗口读取、compaction 释放、close 后读取、恢复/fork 等价、压力切换、Gateway 暂停与观察缓存驱逐。受影响的 `ui-conversation`、`ui-chat` 与 `ui-trajectory` 包测试通过。conversation、summary-long-history、large-record-histories、changed-files-turn、steering、auto-review-denial、navigation-panes、conversation-view-tabs、markdown-images 与 preview-boot Web 场景通过。本次视图调整没有重跑完整 Web 快照套件。
+[会话摘要浏览器场景](../../../../apps/web/tests/summary-conversation-view.e2e.ts)与[长历史摘要场景](../../../../apps/web/tests/summary-long-history.e2e.ts)覆盖默认打开 Chat、没有顶层 Summary 标签、Trajectory 内的 Summary 列表、最新优先的 Turn 行、打开 Summary 时不渲染 Chat transcript、在所选 Turn 打开 Chat，以及重载后保留该选择。`ui-conversation` 的视图选择测试覆盖已保存、配置默认、回退与钉住视图。Host 测试覆盖已存窗口读取、compaction 释放、close 后读取、恢复/fork 等价、压力切换、Gateway 暂停与观察缓存驱逐。受影响的 `ui-conversation`、`ui-chat` 与 `ui-trajectory` 包测试通过（140 个文件，2,451 个测试）。conversation、summary-long-history、large-record-histories、changed-files-turn、steering、auto-review-denial、navigation-panes、conversation-view-tabs、markdown-images 与 preview-boot Web 场景通过；直接受影响的五个场景在最终编辑后重跑通过（18 个测试）。本次视图调整没有重跑完整 Web 快照套件。
+
+提供方请求上限与压缩收缩有单独的回归测试：`llm-deepseek` 与 `llm-pi-ai` 在任何 HTTP 请求前以 `REQUEST_TOO_LARGE` 拒绝超限序列化请求体、在精确边界按 UTF-8 字节计量，并在解析后的模型元数据中暴露 `maxRequestBytes`；`compaction-basic` 在同一个事务内收缩受请求与上下文上限约束的摘要范围，在不存在更小平衡前缀时保留结构化错误；`llm-retry` 确认 always 模式在没有持久下游进展时不重试 `REQUEST_TOO_LARGE`。受影响的 LLM、重试与压缩包测试通过（84 个文件，1,972 个测试），大历史内存基准重跑通过五个用例，其中 `history-pages` 在 128 MB 下运行（13/50 页、152/602 条记录、常驻堆平稳），冷激活在 256 MB 门禁下运行（602 条记录、约 148 MB 常驻堆）。
 
 ## 考虑过的替代方案
 
@@ -69,6 +81,9 @@ append-only 的持久 Session 日志仍然是完整权威。Host 内存是工作
 ## 延期工作
 
 - **仅摘要的 Session 打开。** Session 打开仍加载一个有界原始历史页，Follow 仍为精确 projection baseline 获取完整 observation。尚未实现一种省略原始 conversation facet、同时保留实时 assistant 输出、审批、提问与 prompt-echo 行为的打开模式。
+- **冷 Follow 激活内存。** 100-turn 冷激活仍为精确 projection baseline 物化完整已存日志：在 128 MB 与 160 MB 下以致命堆错误失败，需要 256 MB old-space 门禁。只有在所有者接受 256 MB 需求时，这才能作为经测量的残余项被接受；OOM 会终止 Host 进程而非返回可恢复的页面错误，不过持久 Session 日志不受影响，Turn 会以 interrupted 重新打开。
+- **崩溃规模的单条记录。** 单条记录或 append-origin source 组超过 `historyPageBytes` 时整体发送；没有硬记录上限、引用或分块历史投递。这可能仍在 Host 上分配崩溃规模的记录，是等待大小感知读取与投递设计的已接受风险，不是工作集边界。
+- **保留失败尝试的展示。** 失败尝试的原始部分输出持久保存在 `assistant/attempt`，但 Chat 与 Trajectory 在重试时清空可见草稿，不渲染保留的部分尝试视图。上述产品决策保持重试与继续由用户发起；续写或部分 UI 方案仍延期。
 - **通用内存边界。** 只释放 compaction 与 prune 淘汰的事件体；通用前缀或 log-only 驱逐、projection cache 的 storage domain 边界，以及释放后冷 token-meter 或 telemetry 重放仍是后续工作。Telemetry 历史捕获遇到已释放历史会记录警告并报告不可用；新的读取使用 `readEvents()`。
 - **过渡期同步读取。** `eventAt()` 与 `snapshotEvents()` 仍为既有消费方保留，并在已释放事件体上以 `SESSION_EVENT_UNAVAILABLE` 失败；迁移方向由[同步读取弃用记录](2026-09-09-deprecate-synchronous-session-event-reads.zh.md)负责。
 
@@ -78,6 +93,8 @@ append-only 的持久 Session 日志仍然是完整权威。Host 内存是工作
 - 分页大 Session 不再需要完整的内存事件图：页面遍历在 128 MB old-space 限制下完成，而完整历史对照失败；常驻堆在历史增长四倍时保持平稳。
 - 驱逐是保守的：只释放已提交且持久化的 replacement 所淘汰的准确原始事件。更宽的预算缓解来自暂停 Gateway 源生产与驱逐未钉住 observation，而不是删除历史。
 - 冷 Follow opening 仍为精确 projection 付出完整 observation 的工作；因此大型冷打开可能超出只能容纳工作集的堆限制。出厂 Chat 打开仍携带一个有界原始页。
+- 模型请求字节在每个 provider 路由上于派发前以结构化 `REQUEST_TOO_LARGE` 失败强制校验，而压缩在同一 code 或上下文上限失败下收缩自身摘要范围；不发送超限摘要请求，也不为适配而丢弃历史。
+- 崩溃规模的单条记录或 append-origin 组在软页面预算下仍可能整体发送；这是明确的已接受风险，而不是硬工作集保证。
 - Web 默认仍以 Chat 为第一个视图，并把 Summary 列表移入 Trajectory；Chat 与 Trajectory 同时注册时显示视图行。coding view 继续隐藏 Trajectory 与代码差异。
 
 ## 相关
