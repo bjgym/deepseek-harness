@@ -136,6 +136,12 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
       readonly existingCwd?: string
     }
     'session/projections-unavailable': Record<string, never>
+    /** One history record or append-origin source group exceeds the configured hard byte ceiling. */
+    'session/history-record-too-large': {
+      readonly sessionId: SessionId
+      readonly maxBytes: number
+      readonly kind: 'record' | 'source-group'
+    }
     'session/writer-held': { readonly sessionId: SessionId }
     'session/agent-busy': { readonly reason: string }
     'session/invalid-time-zone': { readonly value: string }

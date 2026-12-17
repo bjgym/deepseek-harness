@@ -97,6 +97,7 @@ export interface TestSessionRemoteDefaults {
   readonly saveDefaultModelSelection?: (selection: AgentModelSelection) => void | Promise<void>
   readonly listWorkSliceMs?: number
   readonly historyPageBytes?: number
+  readonly historyRecordBytes?: number
 }
 
 const installed = new WeakMap<Context, SessionController>()
@@ -398,6 +399,7 @@ async function installControllers(
       {
         ...defaults.listWorkSliceMs === undefined ? {} : { listWorkSliceMs: defaults.listWorkSliceMs },
         ...defaults.historyPageBytes === undefined ? {} : { historyPageBytes: defaults.historyPageBytes },
+        ...defaults.historyRecordBytes === undefined ? {} : { historyRecordBytes: defaults.historyRecordBytes },
       },
     )
     await controller.initialize()

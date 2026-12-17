@@ -18,8 +18,8 @@
   en: 50100c357d7384cc
   zh: 40773c9a4b3f095f
 /agent-note-working-set-session-memory-for-durable-history/decision/soft-memory-pressure:
-  en: 4e890a9373fc50dd
-  zh: eb8c0cc2fab689d5
+  en: cacb7de50256ae47
+  zh: b3fd0530d5f04edf
 /agent-note-working-set-session-memory-for-durable-history/decision/provider-request-limits-and-compaction:
   en: ac8fb982e5084fdd
   zh: a9138280765da738
@@ -30,17 +30,17 @@
   en: eccc05554fa45fb7
   zh: 94af6e1b7be1a1de
 /agent-note-working-set-session-memory-for-durable-history/verification:
-  en: e784832274c3a3b3
-  zh: 22a3d438a8a0f1f5
+  en: 55bf0dfc9d9a85de
+  zh: a73640263b0034a6
 /agent-note-working-set-session-memory-for-durable-history/alternatives-considered:
   en: 952b9b92ea3a1e4a
   zh: 7e3dfbcb6119a11b
 /agent-note-working-set-session-memory-for-durable-history/deferred:
-  en: af54cc4cd4600425
-  zh: cc60425df15e6173
+  en: f82ccddc7b3b9566
+  zh: 688f16f84f23a93f
 /agent-note-working-set-session-memory-for-durable-history/consequences:
-  en: 1a9a2398e5108aeb
-  zh: 1a5dc4946b5b0244
+  en: 1e51c0c45d4a5a7e
+  zh: 38dcdd79bd6d8535
 /agent-note-working-set-session-memory-for-durable-history/related:
   en: c6e21c4da3140179
   zh: fa1be830ab0988e7

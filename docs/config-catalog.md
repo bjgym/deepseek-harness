@@ -284,6 +284,13 @@ export interface Config {
    * @default 4194304
    */
   readonly historyPageBytes?: number
+  /**
+   * Hard encoded-byte ceiling for one history record or append-origin source group. A page or
+   * opening containing a record or group above it fails with `session/history-record-too-large`
+   * instead of shipping the oversized record whole; Session history is never truncated to fit.
+   * @default 33554432
+   */
+  readonly historyRecordBytes?: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-api-session-controller -->

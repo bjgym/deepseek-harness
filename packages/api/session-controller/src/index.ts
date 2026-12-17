@@ -19,7 +19,7 @@ import { SessionCommandController, hasPromptContent } from './commands.ts'
 import { resolveSessionResource } from './session-resource.ts'
 import { SessionControlController } from './control.ts'
 import { HistoryController } from './history/controller.ts'
-import { DEFAULT_HISTORY_PAGE_BYTES } from './history.ts'
+import { DEFAULT_HISTORY_PAGE_BYTES, DEFAULT_HISTORY_RECORD_BYTES } from './history.ts'
 import { StateController } from './state/controller.ts'
 import { WebController } from './web/controller.ts'
 import { ApiSessionList } from './list.ts'
@@ -80,10 +80,21 @@ export interface Config {
    * @default 4194304
    */
   readonly historyPageBytes?: number
+  /**
+   * Hard encoded-byte ceiling for one history record or append-origin source group. A page or
+   * opening containing a record or group above it fails with `session/history-record-too-large`
+   * instead of shipping the oversized record whole; Session history is never truncated to fit.
+   * @default 33554432
+   */
+  readonly historyRecordBytes?: number
 }
 
 /** Deployment policy after schema defaults have been applied. */
-type ResolvedConfig = Config & { readonly listWorkSliceMs: number; readonly historyPageBytes: number }
+type ResolvedConfig = Config & {
+  readonly listWorkSliceMs: number
+  readonly historyPageBytes: number
+  readonly historyRecordBytes: number
+}
 
 /** Host service backing the generated `ctx.remote.session` namespace. */
 export class SessionController extends TypertRemoteService {
@@ -106,6 +117,7 @@ export class SessionController extends TypertRemoteService {
     nativeOpen: z.never().description('Moved to the workspace-files plugin configuration.'),
     listWorkSliceMs: z.natural().min(1).default(16),
     historyPageBytes: z.natural().min(1).default(DEFAULT_HISTORY_PAGE_BYTES),
+    historyRecordBytes: z.natural().min(1).default(DEFAULT_HISTORY_RECORD_BYTES),
   })
 
   private historyController!: HistoryController
@@ -118,6 +130,7 @@ export class SessionController extends TypertRemoteService {
   private listState!: ApiSessionList
   private readonly listWorkSliceMs: number
   private readonly historyPageBytes: number
+  private readonly historyRecordBytes: number
   private readonly promotions = new Set<Promise<void>>()
 
   /**
@@ -129,6 +142,7 @@ export class SessionController extends TypertRemoteService {
     const resolved = SessionController.Config(config)
     this.listWorkSliceMs = resolved.listWorkSliceMs
     this.historyPageBytes = resolved.historyPageBytes
+    this.historyRecordBytes = resolved.historyRecordBytes
   }
 
   protected async [Service.init](): Promise<void> {
@@ -150,7 +164,7 @@ export class SessionController extends TypertRemoteService {
     }, 'session-controller.promotions')
     // Assistant-stream observation must be live before the list read yields: an Agent's
     // opening frame arriving during that await would otherwise have no listener.
-    this.historyController = new HistoryController(ctx, this.historyPageBytes)
+    this.historyController = new HistoryController(ctx, this.historyPageBytes, this.historyRecordBytes)
     this.stateController = new StateController(ctx, this.historyController)
     this.webController = new WebController(ctx, this.historyController, (observation) => { this.promote(observation) })
     this.listState = new ApiSessionList(ctx, this.listWorkSliceMs)
