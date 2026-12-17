@@ -758,6 +758,45 @@ describe('pressure measurement and retention', () => {
       .resolves.not.toBeNull()
   })
 
+  it('preflights provider-confirmed overflow against the same-route context window', async () => {
+    const ctx = createContext(2_000)
+    const compact = service({
+      auto: false,
+      headroomTokens: 0,
+      maxTokens: 100,
+      retainTokens: 0,
+    }, ctx)
+    const session = await conversation(ctx, 6, 'overflow '.repeat(200))
+    const whole = selectCompactableRange(session, ctx.tokenMeter.measure(session), 0)
+    expect(whole).not.toBeNull()
+    const wholeCount = session.surface.nodes.filter(seq => seq >= whole!.start && seq <= whole!.end).length
+
+    const result = await compactIfNeeded(compact, session, 'context-overflow')
+    expect(result).not.toBeNull()
+    expect(result!.shadowedSeqs.length).toBeLessThan(wholeCount)
+  })
+
+  it('preflights overflow against a configured summary route context window', async () => {
+    const ctx = createContext(1_000)
+    ctx.llm.registerAdapter(['summary'], new ContextAdapter(2_000))
+    const compact = service({
+      auto: false,
+      headroomTokens: 0,
+      maxTokens: 100,
+      retainTokens: 0,
+      summarizationProvider: 'summary',
+      summarizationModel: 'summary-model',
+    }, ctx)
+    const session = await conversation(ctx, 6, 'configured '.repeat(200))
+    const whole = selectCompactableRange(session, ctx.tokenMeter.measure(session), 0)
+    expect(whole).not.toBeNull()
+    const wholeCount = session.surface.nodes.filter(seq => seq >= whole!.start && seq <= whole!.end).length
+
+    const result = await compactIfNeeded(compact, session, 'context-overflow')
+    expect(result).not.toBeNull()
+    expect(result!.shadowedSeqs.length).toBeLessThan(wholeCount)
+  })
+
   it('declines forced overflow when the whole surface is one indivisible tool pair', async () => {
     const compact = service(compactConfig)
     const session = await createDetachedSession(fixtureCtx, { id: brandString<SessionId>('single-tool-pair') })

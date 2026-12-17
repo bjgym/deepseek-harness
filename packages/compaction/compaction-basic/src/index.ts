@@ -33,7 +33,7 @@ import {
   compactSurfaceRegion,
   selectCompactableRange,
 } from './region.ts'
-import { summarizeWithLlm } from './summarizer.ts'
+import { resolveSummaryTarget, summarizeWithLlm } from './summarizer.ts'
 import type { SummarizationInput, SummaryResult, SummaryRoute } from './summarizer.ts'
 import type {
   BasicCompactionConfig,
@@ -211,7 +211,7 @@ export class BasicCompactionEngine extends CompactionEngine {
         // recoverable: a failure returns it to the queue instead of losing it
         // behind `step/start`. The previous route summarizes the history.
         try {
-          const result = await this.compactPressure(agent, switched, signal, true, false)
+          const result = await this.compactPressure(agent, switched, signal, true)
           if (result !== null) logResult(result, 'model switch')
         } catch (error: unknown) {
           signal.throwIfAborted()
@@ -323,37 +323,72 @@ export class BasicCompactionEngine extends CompactionEngine {
   }
 
   /**
-   * Bound a summary range by the context window of the same routed model the
-   * conversation is already using. This applies only to the ordinary pressure
-   * path where the summary route and the measured route are identical; model
-   * switches, configured summary routes, and provider-detected overflows rely
-   * on the bounded shrink loop after an explicit request-limit failure.
-   * @param agent - agent whose answered route must match the measured route.
-   * @param target - routed provider/model being measured.
-   * @param policy - resolved policy for that target.
-   * @param info - already-resolved model metadata for that target.
+   * Bound a summary range by the context window of the route that will receive
+   * the summary request. Applies to ordinary pressure, model-switch pressure,
+   * provider-detected overflow, and manual compaction; a known metadata lookup
+   * for the measured route avoids a second resolver call. A direct
+   * `compactRegion` caller still supplies its own range in tokens.
+   * @param agent - agent whose conversation route and summary policy are resolved.
    * @param measurement - current conversation measurement.
-   * @param preflight - whether this is the ordinary pressure path that can preflight the summary budget.
+   * @param signal - optional cancellation forwarded to metadata resolution.
+   * @param known - model metadata already resolved for the measured route.
    * @returns maximum route-priced selected-region tokens, or `undefined` when the pre-check does not apply.
    */
-  private async pressureSummaryBudget(
+  private async summaryContextBudget(
     agent: Agent,
-    target: Pick<LlmCallConfig, 'provider' | 'model'>,
-    policy: ReturnType<typeof resolveTargetPolicy>,
-    info: LlmResolvedModelInfo,
     measurement: TokenMeasurement,
-    preflight: boolean,
+    signal: AbortSignal | undefined,
+    known?: { readonly target: Pick<LlmCallConfig, 'provider' | 'model'>; readonly info: LlmResolvedModelInfo },
   ): Promise<number | undefined> {
-    if (!preflight) return undefined
-    if (policy.summarizationProvider.length !== 0) return undefined
+    const conversation = conversationTarget(agent, (await this.answeredRoute).stateOf(agent.session))
+    const policy = conversation === undefined ? this.config : resolveTargetPolicy(this.config, conversation)
+    const summaryTarget = resolveSummaryTarget(policy, conversation)
+    if (summaryTarget === undefined) return undefined
+    let info = known !== undefined
+      && known.target.provider === summaryTarget.provider
+      && known.target.model === summaryTarget.model
+      ? known.info
+      : undefined
+    if (info === undefined) {
+      try {
+        info = await this.ctx.llm.resolveModelInfo(summaryTarget.provider, summaryTarget.model, signal)
+      } catch (error: unknown) {
+        if (signal?.aborted === true) throw error
+        return undefined
+      }
+    }
     const contextWindow = info.context?.contextWindow
     if (contextWindow === undefined || contextWindow <= policy.maxTokens) return undefined
-    const conversation = conversationTarget(agent, (await this.answeredRoute).stateOf(agent.session))
-    if (conversation?.provider !== target.provider || conversation.model !== target.model) return undefined
     const inputBudget = Math.floor((contextWindow - policy.maxTokens) * 0.9) - 1024
     if (inputBudget <= 0) return 0
     const headerOverhead = Math.max(0, measurement.totalTokens - measurement.surfaceTokens)
     return Math.max(0, inputBudget - headerOverhead)
+  }
+
+  /**
+   * Prefer a range that fits the summary preflight budget; fall back to the
+   * ordinary range so the adapter guard and bounded shrink loop can still
+   * recover when an indivisible node exceeds the estimate.
+   * @param session - Session whose surface is priced.
+   * @param measurement - current conversation measurement.
+   * @param retainTokens - retained tail token minimum.
+   * @param maxShadowedTokens - preflight maximum, or `undefined` for no preflight.
+   * @returns the selected range, or `null` when no useful range exists.
+   */
+  private selectCompactionRange(
+    session: Session,
+    measurement: TokenMeasurement,
+    retainTokens: number,
+    maxShadowedTokens: number | undefined,
+  ): { start: SessionSeq; end: SessionSeq } | null {
+    const range = selectCompactableRange(
+      session,
+      measurement,
+      retainTokens,
+      maxShadowedTokens ?? Number.POSITIVE_INFINITY,
+    )
+    if (range !== null || maxShadowedTokens === undefined) return range
+    return selectCompactableRange(session, measurement, retainTokens)
   }
 
   /**
@@ -379,7 +414,8 @@ export class BasicCompactionEngine extends CompactionEngine {
       case 'context-overflow': {
         await this.pruneToolResults(agent)
         const measurement = this.ctx.tokenMeter.measure(agent.session)
-        const range = selectCompactableRange(agent.session, measurement, 0)
+        const maxShadowedTokens = await this.summaryContextBudget(agent, measurement, signal)
+        const range = this.selectCompactionRange(agent.session, measurement, 0, maxShadowedTokens)
         if (range === null) return null
         return this.compactRegion(range.start, range.end, agent, signal)
       }
@@ -395,7 +431,6 @@ export class BasicCompactionEngine extends CompactionEngine {
     header: EpochHeader,
     signal: AbortSignal,
     requireBelowThreshold: boolean,
-    preflightSummary = true,
   ): Promise<CompactionResult | null> {
     const target = header.config
     const policy = resolveTargetPolicy(this.config, target)
@@ -429,26 +464,18 @@ export class BasicCompactionEngine extends CompactionEngine {
 
     let result: CompactionResult | null = null
     for (let attempt = 0; attempt <= spec.compactionRetries; attempt += 1) {
-      const maxShadowedTokens = await this.pressureSummaryBudget(
+      const maxShadowedTokens = await this.summaryContextBudget(
         agent,
-        target,
-        policy,
-        info,
         measurement,
-        preflightSummary,
+        signal,
+        { target, info },
       )
-      let range = selectCompactableRange(
+      const range = this.selectCompactionRange(
         agent.session,
         measurement,
         spec.retainTokens,
-        maxShadowedTokens ?? Number.POSITIVE_INFINITY,
+        maxShadowedTokens,
       )
-      // A single always-included node may exceed the estimated summary budget;
-      // fall back to the ordinary range so the provider's pre-send guard and
-      // the bounded shrink loop decide whether a smaller prefix is possible.
-      if (range === null && maxShadowedTokens !== undefined) {
-        range = selectCompactableRange(agent.session, measurement, spec.retainTokens)
-      }
       if (range === null) {
         if (result === null && !requireBelowThreshold) return null
         throw new Error(
@@ -529,10 +556,13 @@ export class BasicCompactionEngine extends CompactionEngine {
         try {
           operationSignal.throwIfAborted()
           if (this.compactionEntryHandle === undefined) await this.compactionEntry
-          const range = selectCompactableRange(
+          const measurement = this.ctx.tokenMeter.measure(agent.session)
+          const maxShadowedTokens = await this.summaryContextBudget(agent, measurement, operationSignal)
+          const range = this.selectCompactionRange(
             agent.session,
-            this.ctx.tokenMeter.measure(agent.session),
+            measurement,
             0,
+            maxShadowedTokens,
           )
           if (range === null) return null
           const result = await compactSurfaceRegion(

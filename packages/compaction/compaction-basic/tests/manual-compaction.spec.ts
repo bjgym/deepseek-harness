@@ -6,6 +6,8 @@ import { createUnpublishedSession, MemorySessionDataService, mountAgentLoopTestD
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
+import type { BasicCompactionConfig } from '@deepseek-ai/dsh-compaction-basic'
+import { selectCompactableRange } from '@deepseek-ai/dsh-compaction-basic/src/region.ts'
 import type { CompactionId } from '@deepseek-ai/dsh-compaction/types'
 import { isCompactCheckpointSource, ManualCompactionError } from '@deepseek-ai/dsh-compaction'
 import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
@@ -107,7 +109,7 @@ interface LoopHarness {
 }
 
 /** Real loop and session store around manual compaction. */
-async function loopHarness(): Promise<LoopHarness> {
+async function loopHarness(config: BasicCompactionConfig = {}): Promise<LoopHarness> {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
   ctx.sessions.registerMessageProjection(imageOffloadProjection)
@@ -115,7 +117,7 @@ async function loopHarness(): Promise<LoopHarness> {
   await ctx.plugin(TokenMeter)
   const adapter = new TextAdapter()
   ctx.llm.registerAdapter([MODEL], adapter)
-  const compact = new GatedCompactionEngine(ctx, { auto: false })
+  const compact = new GatedCompactionEngine(ctx, { auto: false, ...config })
   const agent = await ctx.agentLoop.create(brandString<SessionId>('manual-compact'), { provider: MODEL, model: MODEL })
   const log: string[] = []
   ctx.on('session/event', (_session, event) => {
@@ -245,6 +247,33 @@ function compactEvents(session: SessionInterface): SessionEvent[] {
 }
 
 describe('compactNow through the real loop', () => {
+  it('preflights manual compaction against the summary route context', async () => {
+    const { ctx, agent, compact } = await loopHarness({ maxTokens: 100 })
+    try {
+      vi.spyOn(ctx.llm, 'resolveModelInfo').mockImplementation((provider, model) => Promise.resolve({
+        provider,
+        id: model,
+        name: model,
+        context: { contextWindow: 2_000 },
+      }))
+      for (let turn = 1; turn <= 3; turn += 1) {
+        agent.followup(createUserMessage({
+          content: [{ type: 'text', text: PROMPT }],
+          source: { kind: 'user' },
+        }))
+        await agent.whenIdle()
+      }
+      const whole = selectCompactableRange(agent.session, ctx.tokenMeter.measure(agent.session), 0)
+      expect(whole).not.toBeNull()
+      const wholeCount = agent.session.surface.nodes.filter(seq => seq >= whole!.start && seq <= whole!.end).length
+      const result = await compact.compactNow(agent, SIGNAL)
+      expect(result).not.toBeNull()
+      expect(result!.shadowedSeqs.length).toBeLessThan(wholeCount)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('passes logged image omissions to the summarizer without changing the original message', async () => {
     const { ctx, agent, compact } = await loopHarness()
     try {
@@ -275,8 +304,9 @@ describe('compactNow through the real loop', () => {
     compact.gate = gate.promise
 
     const running = compact.compactNow(agent, SIGNAL)
-    await Promise.resolve()
-    expect(log).toEqual(['compaction/start:null'])
+    await vi.waitFor(() => {
+      expect(log).toEqual(['compaction/start:null'])
+    })
     agent.followup(createUserMessage({
       content: [{ type: 'text', text: 'after compaction' }],
       source: { kind: 'user' },
@@ -951,7 +981,9 @@ describe('compactNow transaction and failure classification', () => {
     compact.gate = gate.promise
 
     const manual = compact.compactNow(agent, SIGNAL)
-    await Promise.resolve()
+    await vi.waitFor(() => {
+      expect(session.snapshotEvents().some(event => event.type === 'compaction/start')).toBe(true)
+    })
     const nodes = session.surface.nodes
     await expect(compact.compactRegion(
       nodes[0]!,

@@ -22,7 +22,7 @@ Host 通过有界存储窗口以及按消息数和字节数限定的分页来读
 
 `surface-release` 以写模式打开 25 轮和 100 轮副本，恢复并宣布该会话，在表面节点 0 存在 `system/message` 时保留它，用一条用户消息替换剩余表面，等待会话刷新，并用确切的已退休表面序列调用 `releaseRetiredEvents`。`surface-retain` 执行同样的替换和刷新，但跳过释放。保留对照用来表明被释放的事件体在跳过释放时仍会存活。
 
-提供方与压缩上限由单独的快速测试覆盖，而不是内存基准：`llm-deepseek` 与 `llm-pi-ai` 在派发前以 `REQUEST_TOO_LARGE` 拒绝超限序列化请求体且不记录 HTTP 请求，并通过解析后的模型元数据暴露 `maxRequestBytes`；`compaction-basic` 在同一个事务内收缩超限摘要范围并只提交一次，在不存在更小平衡前缀时保留结构化错误且不写摘要；`llm-retry` 证明 always-mode 路由在没有下游进展时不会重试 `REQUEST_TOO_LARGE`。`session-controller` 测试覆盖硬上限 `historyRecordBytes` 的精确记录边界、页面与 follow opening 对超限记录的拒绝，以及各记录单独可容纳但 append-origin source 组超限时的拒绝。这些测试仍不覆盖在读后上限检查之前被物化的崩溃规模记录；它们也没有新增仅摘要的冷打开路径。
+提供方与压缩上限由单独的快速测试覆盖，而不是内存基准：`llm-deepseek` 与 `llm-pi-ai` 在派发前以 `REQUEST_TOO_LARGE` 拒绝超限序列化请求体且不记录 HTTP 请求，并通过解析后的模型元数据暴露 `maxRequestBytes`；`compaction-basic` 在同一个事务内收缩超限摘要范围并只提交一次，在不存在更小平衡前缀时保留结构化错误且不写摘要，并覆盖同路由溢出、显式摘要目标与手动压缩对摘要路由上下文的预检；`llm-retry` 证明 always-mode 路由在没有下游进展时不会重试 `REQUEST_TOO_LARGE`。`session-controller` 测试覆盖硬上限 `historyRecordBytes` 的精确记录边界、页面与 follow opening 对超限记录的拒绝，以及各记录单独可容纳但 append-origin source 组超限时的拒绝。这些测试仍不覆盖在读后上限检查之前被物化的崩溃规模记录；它们也没有新增仅摘要的冷打开路径。
 
 ### 测量
 

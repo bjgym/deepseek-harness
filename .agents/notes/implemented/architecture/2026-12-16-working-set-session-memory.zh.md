@@ -42,7 +42,7 @@ append-only 的持久 Session 日志仍然是完整权威。Host 内存是工作
 
 模型请求在提供方边界受约束，而不是由 Gateway 帧上限兜底。每个 provider 路由都有 `maxRequestBytes`（默认 32 MiB）：DeepSeek 适配器在请求扩展合并后测量最终序列化 JSON 请求体，pi-ai 适配器在派发前的 `onPayload` 钩子中测量完整提供方载荷；两者都包括系统提示词、工具声明、图片与消息 JSON。超过路由上限时，在任何 HTTP 请求前抛出携带 `requestBytes` / `maxRequestBytes` 的 `REQUEST_TOO_LARGE` 错误。该 code 不是默认重试选项，`dsh-llm-retry` 也不会对它应用 always-mode 回退重试；只有记录持久进展的下游恢复（例如压缩）可以请求重试。`LlmResolvedModelInfo.maxRequestBytes` 把路由上限暴露给压缩；不经过 pi-ai payload 钩子的路由或传输仍不受这一硬保护。
 
-压缩对自己发出的摘要请求负责。普通压力压缩可以按同一路由模型的上下文与输出预留预检所选范围；任何以 `REQUEST_TOO_LARGE` 或 `CONTEXT_WINDOW_EXCEEDED` 形式失败的摘要请求，都会在同一个压缩事务内把所选范围向起点收缩，同时保持末端平衡边界并限制为最多六次本地尝试，复用同一事务与持久标记。其他路径（模型切换、配置的摘要路由、强制溢出与手动压缩）先从结构化失败中得知上下文上限，再收缩下一次本地尝试。`REQUEST_TOO_LARGE` 由适配器在提供方派发前拒绝，因此超限摘要尝试不会到达提供方；上下文上限失败可能来自提供方，并触发下一次更小尝试。若没有更小的平衡前缀能装下，则保留结构化上限错误且不写入检查点；Session 历史绝不被静默裁剪。
+压缩对自己发出的摘要请求负责。自动压力、模型切换压力、提供方确认的溢出恢复与手动压缩都会按接收摘要的路由解析出的上下文窗口预检范围选择：预留输出 token、请求头开销与 1,024-token 余量，输入预算约为窗口的 90%；测量路由与摘要路由相同时复用已解析元数据，上一个或显式配置的摘要路由则自行解析元数据。容量缺失或元数据解析失败时跳过预检，直接调用 `compactRegion` 的调用方仍自行给出范围。任何以 `REQUEST_TOO_LARGE` 或 `CONTEXT_WINDOW_EXCEEDED` 形式失败的摘要请求，都会在同一个压缩事务内把所选范围向起点收缩，同时保持末端平衡边界并限制为最多六次本地尝试，复用同一事务与持久标记。`REQUEST_TOO_LARGE` 由适配器在提供方派发前拒绝，因此超限摘要尝试不会到达提供方；上下文上限失败可能来自提供方，并触发下一次更小尝试。若没有更小的平衡前缀能装下，则保留结构化上限错误且不写入检查点；Session 历史绝不被静默裁剪。
 
 ### 未完成的 Assistant 输出
 
@@ -60,7 +60,7 @@ append-only 的持久 Session 日志仍然是完整权威。Host 内存是工作
 
 [会话摘要浏览器场景](../../../../apps/web/tests/summary-conversation-view.e2e.ts)与[长历史摘要场景](../../../../apps/web/tests/summary-long-history.e2e.ts)覆盖默认打开 Chat、没有顶层 Summary 标签、Trajectory 内的 Summary 列表、最新优先的 Turn 行、打开 Summary 时不渲染 Chat transcript、在所选 Turn 打开 Chat，以及重载后保留该选择。`ui-conversation` 的视图选择测试覆盖已保存、配置默认、回退与钉住视图。Host 测试覆盖已存窗口读取、compaction 释放、close 后读取、恢复/fork 等价、压力切换、Gateway 暂停与观察缓存驱逐。受影响的 `ui-conversation`、`ui-chat` 与 `ui-trajectory` 包测试通过（140 个文件，2,451 个测试）。conversation、summary-long-history、large-record-histories、changed-files-turn、steering、auto-review-denial、navigation-panes、conversation-view-tabs、markdown-images 与 preview-boot Web 场景通过；直接受影响的五个场景在最终编辑后重跑通过（18 个测试）。本次视图调整没有重跑完整 Web 快照套件。
 
-提供方请求上限与压缩收缩有单独的回归测试：`llm-deepseek` 与 `llm-pi-ai` 在任何 HTTP 请求前以 `REQUEST_TOO_LARGE` 拒绝超限序列化请求体、在精确边界按 UTF-8 字节计量，并在解析后的模型元数据中暴露 `maxRequestBytes`；`compaction-basic` 在同一个事务内收缩受请求与上下文上限约束的摘要范围，在不存在更小平衡前缀时保留结构化错误；`llm-retry` 确认 always 模式在没有持久下游进展时不重试 `REQUEST_TOO_LARGE`。受影响的 LLM、重试与压缩包测试通过（84 个文件，1,972 个测试），大历史内存基准重跑通过五个用例，其中 `history-pages` 在 128 MB 下运行（13/50 页、152/602 条记录、常驻堆平稳），冷激活在 256 MB 门禁下运行（602 条记录、约 148 MB 常驻堆）。
+提供方请求上限与压缩收缩有单独的回归测试：`llm-deepseek` 与 `llm-pi-ai` 在任何 HTTP 请求前以 `REQUEST_TOO_LARGE` 拒绝超限序列化请求体、在精确边界按 UTF-8 字节计量，并在解析后的模型元数据中暴露 `maxRequestBytes`；`compaction-basic` 在同一个事务内收缩受请求与上下文上限约束的摘要范围，在不存在更小平衡前缀时保留结构化错误，并覆盖同路由溢出、显式摘要目标与手动压缩对摘要路由上下文的预检；`llm-retry` 确认 always 模式在没有持久下游进展时不重试 `REQUEST_TOO_LARGE`。受影响的 LLM、重试与压缩包测试通过（84 个文件、1,975 个测试），大历史内存基准重跑通过五个用例，其中 `history-pages` 在 128 MB 下运行（13/50 页、152/602 条记录、常驻堆平稳），冷激活在 256 MB 门禁下运行（602 条记录、约 148 MB 常驻堆）。
 
 Session Controller journal 套件覆盖 `historyRecordBytes` 硬上限：恰好达到上限的记录通过，超限记录在分页与 follow opening 都以 `session/history-record-too-large` 失败，各记录单独可容纳但 append-origin source 组超限时以 `kind: 'source-group'` 失败，且不截断历史。上述读后物化残余项没有对应的内存门禁。
 
