@@ -10,6 +10,7 @@
   - button "Open right sidebar"
   - tablist:
     - tab "Chat" [selected]
+    - tab "Summary"
     - tab "Trajectory"
   - button "More conversation views"
 - text: Give one concrete event sourcing example. {{clock}}

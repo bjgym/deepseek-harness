@@ -239,7 +239,7 @@ describe('minimal manual compaction', () => {
     }))
     await handle.agent.whenIdle()
     const session = handle.agent.session
-    expect(session.snapshotEvents().some(event => event.type === 'compaction/start')).toBe(false)
+    expect((await session.readEvents()).some(event => event.type === 'compaction/start')).toBe(false)
     const generation = session.surface.replaceGeneration
     const execution = await scaffold.ctx.commands.execute(handle.agent, '/compact', [], new AbortController().signal)
     expect(execution?.result.kind).toBe('success')
@@ -260,9 +260,9 @@ describe('minimal manual compaction', () => {
     if (failures.length > 1) throw new AggregateError(failures, 'minimal compaction teardown failed')
   })
 
-  it('records the manual command, summary, and durable history replacement', () => {
+  it('records the manual command, summary, and durable history replacement', async () => {
     const session = handle.agent.session
-    const events = session.snapshotEvents()
+    const events = await session.readEvents()
     const command = events.find(event => event.type === 'command/run')
     const start = events.find(event => event.type === 'compaction/start')
     const summary = events.find(event => event.type === 'compaction/summary')
@@ -284,9 +284,9 @@ describe('minimal manual compaction', () => {
     expect(session.deriveMessages().some(message => message.id === original.data.id)).toBe(false)
   })
 
-  it('continues with the summary and the same minimal prompt and tools', () => {
+  it('continues with the summary and the same minimal prompt and tools', async () => {
     expect(requests.map(request => request.purpose)).toEqual([undefined, 'compaction', undefined])
-    const summary = handle.agent.session.snapshotEvents().find(event => event.type === 'compaction/summary')
+    const summary = (await handle.agent.session.readEvents()).find(event => event.type === 'compaction/summary')
     if (summary === undefined) throw new Error('minimal compaction produced no summary')
     const [initial, , continuation] = requests
     if (initial === undefined || continuation === undefined) throw new Error('minimal compaction did not continue')
@@ -306,10 +306,10 @@ describe('minimal manual compaction', () => {
 
   it.skipIf(MODE === 'record')('opens a manual summary and reopens it from the card after reload', async () => {
     onTestFailed(() => { if (page !== undefined) void saveFailureShot(page, 'web-minimal-compact') })
-    const checkpoint = handle.agent.session.snapshotEvents().find(event => event.type === 'user/message'
+    const checkpoint = (await handle.agent.session.readEvents()).find(event => event.type === 'user/message'
       && event.data.source.kind === 'compact-checkpoint')
     if (checkpoint?.type !== 'user/message') throw new Error('manual compaction produced no checkpoint')
-    const summary = handle.agent.session.snapshotEvents().find(event => event.type === 'compaction/summary')
+    const summary = (await handle.agent.session.readEvents()).find(event => event.type === 'compaction/summary')
     if (summary === undefined) throw new Error('manual compaction produced no summary')
     const markdown = summary.data.summary.map(block => block.type === 'text' ? block.text : '').join('')
     const summaryPreview = '[data-compaction-preview]'
@@ -509,7 +509,7 @@ describe('minimal image reading', () => {
 
   it.skipIf(MODE === 'record')('loads persisted images after opening, paging older history, and forking', async () => {
     onTestFailed(() => { if (page !== undefined) void saveFailureShot(page, 'web-historical-read-image') })
-    const { headerLine, events } = parseSeedFixture(rawSessionLog(handle.agent.session))
+    const { headerLine, events } = parseSeedFixture(await rawSessionLog(handle.agent.session))
     const recorded = renderSeedFixture(headerLine, events)
     // User-only interrupted turns move the recorded image beyond the 50-message initial page without inventing model output.
     const laterTurns = Array.from({ length: 52 }, (_, index) =>
@@ -556,7 +556,7 @@ describe('minimal image reading', () => {
       mediaType: 'image/png', name: 'red.png',
     })
     expect(missingImage.attachmentId).not.toBe(image.attachment.attachmentId)
-    const { headerLine, events } = parseSeedFixture(rawSessionLog(handle.agent.session))
+    const { headerLine, events } = parseSeedFixture(await rawSessionLog(handle.agent.session))
     const missingEvents = events.map(event => event.type === 'tool/result'
       ? {
         ...event,

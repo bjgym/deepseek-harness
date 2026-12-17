@@ -4,6 +4,7 @@
   - button "More actions"
   - tablist:
     - tab "Chat" [selected]
+    - tab "Summary"
     - tab "Trajectory"
   - button "More conversation views"
 - text: Show the local preview URL. {{clock}}

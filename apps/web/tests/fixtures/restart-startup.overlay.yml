@@ -1,5 +1,8 @@
 - id: session-controller
   inject: [webRestartReady]
+- id: ui-conversation
+  config:
+    defaultView: chat
 - insert:
     - id: web-restart-startup
       name: ./restart-startup.js

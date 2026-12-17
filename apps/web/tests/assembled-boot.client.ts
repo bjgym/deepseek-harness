@@ -38,6 +38,13 @@ interface AssembledBootOptions {
   readonly exclude?: readonly string[]
   /** Remote answers owned by this assembled case. */
   readonly remote?: AssembledRemoteOptions
+  /**
+   * Conversation View opened for a Session without a stored selection.
+   * Assembled fixture compositions omit the Host boot manifest's Config
+   * projection, so legacy Chat cases pin `'chat'` here; `'summary'` selects
+   * the shipped default.
+   */
+  readonly defaultView?: 'summary' | 'chat'
 }
 
 interface ClientPackageManifest {
@@ -134,6 +141,7 @@ function loadAssembledPlugins(): readonly AssembledPlugin[] {
 
 const PLUGINS = loadAssembledPlugins()
 
+const CONVERSATION_ENTRY_ID = '@deepseek-ai/dsh-client-ui-conversation'
 const BOOTSTRAP_IDS = ['@deepseek-ai/dsh-client-modules'] as const
 
 /** Build the fixture graph after applying per-scenario package exclusions. */
@@ -303,7 +311,10 @@ export function mountAssembledApp(options: AssembledBootOptions = {}): Assembled
   const root = document.createElement('div')
   root.id = 'root'
   document.body.appendChild(root)
-  const graph = bootGraph(plugins)
+  const configured = plugins.map(plugin => plugin.id === CONVERSATION_ENTRY_ID
+    ? { ...plugin, config: { busyEnter: 'queue', defaultView: options.defaultView ?? 'chat', maxConcurrentFileUploads: 2 } }
+    : plugin)
+  const graph = bootGraph(configured)
   win.__DSH_BOOT__ = graph
   const [facadeRow] = bootInjections(win.__DSH_BOOT__)
   if (facadeRow?.kind !== 'script') throw new Error('missing injected ModuleLoader facade row')

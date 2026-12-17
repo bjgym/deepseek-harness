@@ -8,12 +8,15 @@ const heap = vi.hoisted(() => ({
   heapUsedBytes: 500,
   heapLimitBytes: 1000,
   reads: 0,
+  unavailable: false,
 }))
 
 vi.mock('../src/heap.ts', () => ({
   readHeap: () => {
     heap.reads += 1
-    return { heapUsedBytes: heap.heapUsedBytes, heapLimitBytes: heap.heapLimitBytes }
+    return heap.unavailable
+      ? undefined
+      : { heapUsedBytes: heap.heapUsedBytes, heapLimitBytes: heap.heapLimitBytes }
   },
 }))
 
@@ -23,6 +26,7 @@ beforeEach(() => {
   heap.heapUsedBytes = 500
   heap.heapLimitBytes = 1000
   heap.reads = 0
+  heap.unavailable = false
 })
 
 afterEach(async () => {
@@ -98,6 +102,26 @@ describe('MemoryPressureMonitor', () => {
     vi.advanceTimersByTime(5000)
 
     expect(heap.reads).toBe(reads)
+  })
+
+  it('stays normal and starts no timer when the runtime exposes no heap reading', async () => {
+    vi.useFakeTimers()
+    heap.unavailable = true
+    const ctx = monitorContext()
+    await ctx.plugin(MemoryPressureMonitor, { sampleIntervalMs: 1000 })
+
+    expect(ctx.memoryPressure.snapshot).toEqual({
+      level: 'normal',
+      heapUsedBytes: 0,
+      heapLimitBytes: 0,
+      sampledAt: 0,
+      samples: 0,
+      softTransitions: 0,
+      resumedTransitions: 0,
+    })
+    expect(heap.reads).toBe(1)
+    vi.advanceTimersByTime(5000)
+    expect(heap.reads).toBe(1)
   })
 
   it('rejects a resume ratio that cannot clear the soft threshold', async () => {

@@ -285,7 +285,8 @@ describe.each(VARIANTS)('web e2e: PTC mode round renders nested sub-calls ($exec
     expect(await json.textContent()).toContain(args.description)
     await page.getByRole('button', { name: 'Original JSON' }).click()
     expect(await source.textContent()).toBe(args.code.endsWith('\n') ? args.code.slice(0, -1) : args.code)
-    await page.getByRole('tab', { name: 'Summary', exact: true }).click()
+    await page.locator('[role="tablist"]:not([data-conversation-tabs])')
+      .getByRole('tab', { name: 'Summary', exact: true }).click()
     expect(await wrap.getAttribute('aria-pressed')).toBe('true')
   })
 

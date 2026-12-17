@@ -6,6 +6,7 @@
   - button "Open right sidebar"
   - tablist:
     - tab "Chat" [selected]
+    - tab "Summary"
     - tab "Trajectory"
   - button "More conversation views"
 - group "Command input": /goal Keep the composer context panels aligned

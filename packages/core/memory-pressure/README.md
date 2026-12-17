@@ -61,7 +61,7 @@ The service starts no other work on pressure. Consumers decide what to release o
 <details>
 <summary>Implementation internals — click to expand</summary>
 
-The sampler reads `process.memoryUsage().heapUsed` and `v8.getHeapStatistics().heap_size_limit`. It keeps one frozen primitive snapshot and a single interval timer. The timer is registered through the service context effect and is `unref()`ed, so it does not keep a Host process alive; unloading the plugin clears it. The service itself performs no cache eviction, I/O, or Session access.
+The sampler reads `process.memoryUsage().heapUsed` and `v8.getHeapStatistics().heap_size_limit`. A Host runtime that exposes neither Node heap API, such as the WebWorker preview, activates with the zeroed `normal` snapshot and starts no timer. Otherwise the service keeps one frozen primitive snapshot and a single interval timer; the timer is registered through the service context effect and is `unref()`ed, so it does not keep a Host process alive, and unloading the plugin clears it. The service itself performs no cache eviction, I/O, or Session access.
 
 | File | Role |
 |---|---|
@@ -98,6 +98,7 @@ No direct effect; the package adds no request content and invalidates no model-v
 These limits define the signal's current scope; they are package constraints rather than a general memory policy.
 
 - **Only the V8 heap is sampled** — the ratio uses `heapUsed` against `heap_size_limit`; RSS, external memory, ArrayBuffers, and native allocations are outside this signal.
+- **No heap signal in browser-like Hosts** — the WebWorker preview installs partial Node shims without `process.memoryUsage` or V8 heap statistics; the monitor stays `normal` there and consumers keep optional work enabled.
 - **Sampling is periodic** — a spike between samples can be missed until the next sample; `sampleIntervalMs` controls the cadence.
 - **Consumers own the response** — this service evicts nothing and pauses nothing itself; its value depends on listeners that release caches, pause source production, or defer optional work.
 - **No durable transition history** — only the latest snapshot and cumulative counters are retained in memory; reloading the plugin resets them.

@@ -61,7 +61,7 @@ kind: "package-reference"
 <details>
 <summary>实现内部——点击展开</summary>
 
-采样器读取 `process.memoryUsage().heapUsed` 与 `v8.getHeapStatistics().heap_size_limit`。它只保留一个冻结的原始快照和一个间隔计时器。计时器通过服务上下文 effect 注册并被 `unref()`，因此不会让宿主进程保持存活；卸载插件会清除它。服务本身不执行缓存驱逐、I/O 或 Session 访问。
+采样器读取 `process.memoryUsage().heapUsed` 与 `v8.getHeapStatistics().heap_size_limit`。若宿主运行时没有暴露这两个 Node 堆 API（例如 WebWorker preview），服务以零值 `normal` 快照激活并启动计时器。否则服务只保留一个冻结的原始快照和一个间隔计时器；计时器通过服务上下文 effect 注册并被 `unref()`，因此不会让宿主进程保持存活，卸载插件会清除它。服务本身不执行缓存驱逐、I/O 或 Session 访问。
 
 | 文件 | 职责 |
 |---|---|
@@ -98,6 +98,7 @@ kind: "package-reference"
 这些限制定义当前信号的范围；它们是包约束，不是通用内存策略。
 
 - **仅采样 V8 堆**——比例使用 `heapUsed` 与 `heap_size_limit`；RSS、外部内存、ArrayBuffer 与原生分配不在该信号范围内。
+- **浏览器式宿主没有堆信号**——WebWorker preview 安装的 Node shim 不完整，没有 `process.memoryUsage` 或 V8 堆统计；监控器在那里保持 `normal`，消费方继续启用可选工作。
 - **采样是周期性的**——两次采样之间的尖峰可能延迟到下一次采样才被观察到；`sampleIntervalMs` 控制采样节奏。
 - **消费方负责响应**——本服务本身不驱逐、不暂停；它的价值取决于释放缓存、暂停源生成或延迟可选工作的监听器。
 - **没有持久化的切换历史**——只保留内存中的最新快照与累计计数；重新加载插件会重置它们。

@@ -7,6 +7,7 @@
   - button "Open right sidebar"
   - tablist:
     - tab "Chat" [selected]
+    - tab "Summary"
     - tab "Trajectory"
   - button "More conversation views"
 - text: Clean up the stale build log. {{clock}}
@@ -35,6 +36,7 @@
   - button "Open right sidebar"
   - tablist:
     - tab "Chat" [selected]
+    - tab "Summary"
     - tab "Trajectory"
   - button "More conversation views"
 - text: Clean up the stale build log. {{clock}}

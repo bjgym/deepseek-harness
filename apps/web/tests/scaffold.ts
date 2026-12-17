@@ -1067,8 +1067,8 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
  * @param session - Captured live Session, including any inherited fork prefix.
  * @returns Current-writer Session JSONL.
  */
-export function rawSessionLog(session: Session): string {
-  const encodedEvents = (session.snapshotEvents() as unknown as readonly SessionFormatEvent[])
+export async function rawSessionLog(session: Session): Promise<string> {
+  const encodedEvents = (await session.readEvents() as unknown as readonly SessionFormatEvent[])
     .map(event => sessionFormatCatalog.encodeCurrentEvent(event))
   const header = sessionFormatCatalog.encodeCurrentHeader({
     ...session.header,
@@ -1233,14 +1233,14 @@ export function normalizeWebSessionVolatiles(log: string, workspaceCwd?: string,
   }).join('\n')
 }
 
-function stableSessionFixture(
+async function stableSessionFixture(
   session: Session,
   existing: string,
   workspaceCwd: string,
   harnessHome: string,
-): string {
+): Promise<string> {
   const prepared = prepareSessionSnapshotFixtureForComparison(
-    normalizeWebSessionVolatiles(rawSessionLog(session), workspaceCwd),
+    normalizeWebSessionVolatiles(await rawSessionLog(session), workspaceCwd),
   )
   const stabilized = existing === ''
     ? prepared
@@ -1269,22 +1269,23 @@ async function assertReplaySession(
   const manifest = parseSnapshotManifest(await readFile(manifestPath, 'utf8'), manifestPath)
   let expectedPath = fixturePath
   const userPrompts = fixtureUserPrompts(expected)
-  const candidates = sessions.filter((session) => {
-    if (session.header.origin === 'subagent' || session.header.isSeeded) return false
-    const actual = session.snapshotEvents().flatMap((event) => {
+  const candidates: Session[] = []
+  for (const session of sessions) {
+    if (session.header.origin === 'subagent' || session.header.isSeeded) continue
+    const actual = (await session.readEvents()).flatMap((event) => {
       if (event.type !== 'user/message' || event.data.source.kind !== 'user') return []
       const text = event.data.content.filter(block => block.type === 'text').map(block => block.text).join('')
       return text.length === 0 ? [] : [text]
     })
-    return JSON.stringify(actual) === JSON.stringify(userPrompts)
-  })
+    if (JSON.stringify(actual) === JSON.stringify(userPrompts)) candidates.push(session)
+  }
   expect(candidates, `Web replay fixture ${fixturePath} must match one live root session`).toHaveLength(1)
   const session = candidates[0] as Session
   const sessionCwd = session.header.cwd
   if (sessionCwd === undefined) throw new Error(`${fixturePath}: replayed session has no cwd`)
-  const actual = rawSessionLog(session)
+  const actual = await rawSessionLog(session)
   if (mode === 'refresh' && writesCurrentSessionFixtures(manifest, mode)) {
-    expected = stableSessionFixture(session, expected, sessionCwd, harnessHome)
+    expected = await stableSessionFixture(session, expected, sessionCwd, harnessHome)
     expectedPath = recordedSessionFixturePath(fixturePath, session.header.version)
     await writeFile(expectedPath, expected)
   }
@@ -1364,7 +1365,7 @@ export async function recordFixture(scaffold: WebScaffold, sessionId: SessionId,
   const target = recordedSessionFixturePath(fixturePath, agent.session.header.version)
   const existingPath = existsSync(target) ? target : fixturePath
   const existing = existsSync(existingPath) ? await readFile(existingPath, 'utf8') : ''
-  await writeFile(target, stableSessionFixture(
+  await writeFile(target, await stableSessionFixture(
     agent.session,
     existing,
     scaffold.workspaceCwd,

@@ -1,0 +1,5 @@
+# Scenarios that assert the generic pending-question fallback run without the
+# built-in Computer Use approval composer, which claims `cua-app-access` on
+# desktop platforms.
+- id: ui-cua
+  disabled: true

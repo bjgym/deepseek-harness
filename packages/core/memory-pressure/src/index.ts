@@ -119,7 +119,9 @@ export class MemoryPressureMonitor extends Service {
 
   /** Take the first sample, then schedule period samples for this service's lifetime. */
   protected [Service.init](): void {
-    this.sample()
+    const initial = readHeap()
+    if (initial === undefined) return
+    this.sample(initial)
     let timer: NodeJS.Timeout | undefined
     try {
       this.ctx.effect(() => {
@@ -137,9 +139,12 @@ export class MemoryPressureMonitor extends Service {
     }
   }
 
-  /** Read one heap sample, update the state, and announce level transitions. */
-  private sample(): void {
-    const reading = readHeap()
+  /**
+   * Read one heap sample, update the state, and announce level transitions.
+   * @param reading - the current heap reading; sampled again when omitted.
+   */
+  private sample(reading = readHeap()): void {
+    if (reading === undefined) return
     let level = this.current.level
     if (reading.heapLimitBytes > 0) {
       const ratio = reading.heapUsedBytes / reading.heapLimitBytes

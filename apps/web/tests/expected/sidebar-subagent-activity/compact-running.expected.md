@@ -5,5 +5,5 @@
   - button "Open right sidebar"
   - tablist:
     - tab "Chat" [selected]
-    - tab "Trajectory"
+    - tab "Summary"
   - button "More conversation views"

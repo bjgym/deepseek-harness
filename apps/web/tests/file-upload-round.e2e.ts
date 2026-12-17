@@ -133,8 +133,9 @@ describe('web e2e: generic file upload through the real assembly', () => {
     const list = panel.getByRole('list', { name: 'Attachments', exact: true })
     let summaryAttachments: string | undefined
     let preview: string | undefined
+    const detailTabs = page.locator('[role="tablist"]:not([data-conversation-tabs])')
     for (const tab of ['Summary', 'Preview']) {
-      await page.getByRole('tab', { name: tab, exact: true }).click()
+      await detailTabs.getByRole('tab', { name: tab, exact: true }).click()
       await list.waitFor()
       expect(await panel.getByText(PROMPT, { exact: true }).count()).toBe(1)
       const rows = list.getByRole('listitem')

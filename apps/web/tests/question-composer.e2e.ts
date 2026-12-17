@@ -1245,7 +1245,10 @@ it.each(['another-feature', 'cua-app-access'])('answers %s approval without a sp
     await resources.browser?.close()
     await resources.scaffold?.close()
   })
-  const scaffold = await launchWebScaffold()
+  // The generic fallback is the subject; built-in Computer Use would claim `cua-app-access` on desktop platforms.
+  const scaffold = await launchWebScaffold({
+    extraOverlayPath: fileURLToPath(new URL('./fixtures/disable-cua.patch.yml', import.meta.url)),
+  })
   resources.scaffold = scaffold
   const browser = await chromium.launch()
   resources.browser = browser

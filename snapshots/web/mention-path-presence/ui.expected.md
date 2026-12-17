@@ -5,6 +5,7 @@
   - button "More actions"
   - tablist:
     - tab "Chat" [selected]
+    - tab "Summary"
     - tab "Trajectory"
   - button "More conversation views"
 - text: "@ceshi @随便写点文字"

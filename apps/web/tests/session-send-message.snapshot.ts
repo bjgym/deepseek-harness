@@ -114,7 +114,9 @@ it.skipIf(MODE === 'record')('delivers Web Session messages through the Session 
     for (const session of ordered) {
       expect(await readPersistedEvents(scaffold, session.id)).toEqual(session.snapshotEvents())
     }
-    const raw = ordered.map(session => normalizeWebSessionVolatiles(rawSessionLog(session), scaffold.workspaceCwd, 'workspace'))
+    const raw = await Promise.all(ordered.map(async session => normalizeWebSessionVolatiles(
+      await rawSessionLog(session), scaffold.workspaceCwd, 'workspace',
+    )))
     const context = { sessionIds: ordered.map(session => String(session.id)), cwd: scaffold.workspaceCwd }
     const prompts = normalizedSystemPrompts(raw[0]!, context).map(prompt => prompt
       .split(REPO_ROOT).join('{{sourceRoot}}').split(scaffold.baseUrl).join('{{webUrl}}'))

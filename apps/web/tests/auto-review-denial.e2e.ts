@@ -123,8 +123,9 @@ describe.skipIf(MODE === 'record')('web e2e: cold Auto-review denial', () => {
     await expect.poll(() => nativeRecord.textContent()).toContain('Error: Auto review rejected tool "mystery"; its body was not executed')
     await expect.poll(() => innerRecord.textContent()).toContain('Error: Auto review rejected tool "bash"; its body was not executed')
     await innerRecord.click()
+    const detailTabs = page.locator('[role="tablist"]:not([data-conversation-tabs])')
     for (const tab of ['Summary', 'Result']) {
-      await page.getByRole('tab', { name: tab, exact: true }).click()
+      await detailTabs.getByRole('tab', { name: tab, exact: true }).click()
       const panel = page.getByRole('tabpanel', { name: tab })
       await panel.getByText('Error: Auto review rejected tool "bash"; its body was not executed', { exact: true })
         .waitFor({ state: 'visible' })

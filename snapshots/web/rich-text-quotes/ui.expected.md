@@ -5,6 +5,7 @@
   - button "Open right sidebar"
   - tablist:
     - tab "Chat" [selected]
+    - tab "Summary"
     - tab "Trajectory"
   - button "More conversation views"
 - text: Durable source phrase selected from an earlier message and preserved as structured quote metadata. {{clock}}

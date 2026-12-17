@@ -143,7 +143,9 @@ async function assertSubagentSessions(
   for (const session of sessions) {
     expect(await readPersistedEvents(scaffold, session.id)).toEqual(session.snapshotEvents())
   }
-  const raw = sessions.map(session => normalizeWebSessionVolatiles(rawSessionLog(session), scaffold.workspaceCwd))
+  const raw = await Promise.all(sessions.map(async session => normalizeWebSessionVolatiles(
+    await rawSessionLog(session), scaffold.workspaceCwd,
+  )))
   const context = { sessionIds: sessions.map(session => String(session.id)), cwd: scaffold.workspaceCwd }
   const schemas = parseToolSchemasSnapshot(await readFile(join(PIN, 'tool-schemas.expected.json'), 'utf8'))
   const promptPin = await readFile(join(PIN, 'system-prompt.expected.md'), 'utf8')
