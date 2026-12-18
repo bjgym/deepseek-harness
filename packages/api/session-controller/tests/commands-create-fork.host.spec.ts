@@ -197,6 +197,57 @@ function resolvedHandle(ctx: Context, sessionId: SessionId): AgentHandle {
   }
 }
 
+/** Standalone title events that cross the 64-event fork boundary scan window. */
+function tailTitleEvents(startSeq: number, count: number): SessionEvent[] {
+  return Array.from({ length: count }, (_, index) => ({
+    type: 'session/title',
+    seq: SessionSeq(startSeq + index),
+    time: startSeq + index + 1,
+    data: { title: `tail-${String(index)}`, messageSeqs: [], source: { kind: 'user' } },
+  }))
+}
+
+/**
+ * Store a cold SQLite Session and exercise the default fork through a mocked
+ * Agent factory, disposing the temporary root and context even on failure.
+ */
+async function forkColdSqlite(
+  id: string,
+  events: readonly SessionEvent[],
+  verifyChild: (data: SessionData) => Promise<void>,
+): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-fork-cold-sqlite-'))
+  const ctx = await baseContext()
+  try {
+    ctx.provide('workspaceRegistry', { list: () => [] } as never)
+    await ctx.plugin(sqlitePersistence, { root, compression: 'none' })
+    const sessionId = brandString<SessionId>(id)
+    const header: SessionHeader = {
+      version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 1, isSeeded: false, cwd: '/workspace',
+    }
+    await storeSession(ctx, header, [...events])
+    const create = vi.spyOn(ctx.agents, 'createFromData').mockImplementation(
+      async (data: SessionData) => {
+        try {
+          await verifyChild(data)
+        } finally {
+          await data.close()
+        }
+        return resolvedHandle(ctx, data.header.id)
+      },
+    )
+    const controller = new SessionCommandController(ctx, controllerAgents(ctx), '/default')
+
+    const forked = await controller.fork({ sessionId })
+
+    expect(forked.sessionId).toMatch(/^session-/)
+    expect(create).toHaveBeenCalledOnce()
+  } finally {
+    await ctx.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
 describe('Session fork failures', () => {
   it('maps missing cold sources with and without persistence', async () => {
     const withoutPersistence = await baseContext()
@@ -350,57 +401,67 @@ describe('Session fork failures', () => {
   })
 
   it('forks a cold SQLite Session across bounded tail and prefix reads', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'dsh-fork-cold-sqlite-'))
-    const ctx = await baseContext()
-    try {
-      ctx.provide('workspaceRegistry', { list: () => [] } as never)
-      await ctx.plugin(sqlitePersistence, { root, compression: 'none' })
-      const id = brandString<SessionId>('cold-sqlite-fork-source')
-      const tailEvents: SessionEvent[] = Array.from({ length: 70 }, (_, index) => ({
-        type: 'session/title',
-        seq: SessionSeq(3 + index),
-        time: 4 + index,
-        data: { title: `tail-${String(index)}`, messageSeqs: [], source: { kind: 'user' } },
-      }))
-      const events: SessionEvent[] = [
-        { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
-        {
-          type: 'user/message', seq: SessionSeq(1), time: 2,
-          data: createUserMessage({
-            content: [{ type: 'text', text: 'work' }], source: { kind: 'user' },
-          }),
-          surfaceOp: 'append',
-        },
-        {
-          type: 'turn/end', seq: SessionSeq(2), time: 3,
-          data: { turn: 1, reason: { kind: 'completed' } },
-        },
-        ...tailEvents,
-      ]
-      const header: SessionHeader = {
-        version: SESSION_FORMAT_VERSION, id, createdAt: 1, isSeeded: false, cwd: '/workspace',
-      }
-      await storeSession(ctx, header, events)
-      const create = vi.spyOn(ctx.agents, 'createFromData').mockImplementation(
-        async (data: SessionData) => {
-          expect(data.inheritedEventCount).toBe(events.length)
-          expect(await data.readEvents()).toEqual([
-            ...events,
-            expect.objectContaining({ type: 'session/end-seed', seq: events.length }),
-          ])
-          await data.close()
-          return resolvedHandle(ctx, data.header.id)
-        },
-      )
-      const controller = new SessionCommandController(ctx, controllerAgents(ctx), '/default')
+    const events: SessionEvent[] = [
+      { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+      {
+        type: 'user/message', seq: SessionSeq(1), time: 2,
+        data: createUserMessage({
+          content: [{ type: 'text', text: 'work' }], source: { kind: 'user' },
+        }),
+        surfaceOp: 'append',
+      },
+      {
+        type: 'turn/end', seq: SessionSeq(2), time: 3,
+        data: { turn: 1, reason: { kind: 'completed' } },
+      },
+      ...tailTitleEvents(3, 70),
+    ]
+    await forkColdSqlite('cold-sqlite-fork-source', events, async (data) => {
+      expect(data.inheritedEventCount).toBe(events.length)
+      expect(await data.readEvents()).toEqual([
+        ...events,
+        expect.objectContaining({ type: 'session/end-seed', seq: events.length }),
+      ])
+    })
+  })
 
-      const forked = await controller.fork({ sessionId: id })
-
-      expect(forked.sessionId).toMatch(/^session-/)
-      expect(create).toHaveBeenCalledOnce()
-    } finally {
-      await ctx.fiber.dispose()
-      await rm(root, { recursive: true, force: true })
-    }
+  it('forks a cold SQLite crash tail through synthesized recovery closers', async () => {
+    const events: SessionEvent[] = [
+      { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+      {
+        type: 'user/message', seq: SessionSeq(1), time: 2,
+        data: createUserMessage({
+          content: [{ type: 'text', text: 'work' }], source: { kind: 'user' },
+        }),
+        surfaceOp: 'append',
+      },
+      {
+        type: 'turn/end', seq: SessionSeq(2), time: 3,
+        data: { turn: 1, reason: { kind: 'completed' } },
+      },
+      ...tailTitleEvents(3, 70),
+      { type: 'turn/start', seq: SessionSeq(73), time: 74, data: { turn: 2 } },
+      { type: 'step/start', seq: SessionSeq(74), time: 75, data: { turn: 2, step: 1 } },
+      {
+        type: 'user/message', seq: SessionSeq(75), time: 76,
+        data: createUserMessage({
+          content: [{ type: 'text', text: 'crashed' }], source: { kind: 'user' },
+        }),
+        surfaceOp: 'append',
+      },
+    ]
+    await forkColdSqlite('cold-sqlite-fork-open-tail', events, async (data) => {
+      expect(data.inheritedEventCount).toBe(events.length + 2)
+      const childEvents = await data.readEvents()
+      expect(childEvents.slice(0, events.length)).toEqual(events)
+      expect(childEvents.slice(events.length).map(event => event.type))
+        .toEqual(['step/end', 'turn/end', 'session/end-seed'])
+      expect(childEvents.at(-2)).toMatchObject({
+        type: 'turn/end', data: { turn: 2, reason: { kind: 'interrupted' } },
+      })
+      expect(childEvents.at(-1)).toMatchObject({
+        type: 'session/end-seed', data: { inherited: true },
+      })
+    })
   })
 })
