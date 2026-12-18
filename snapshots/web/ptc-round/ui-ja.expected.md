@@ -6,7 +6,6 @@
   - button "右サイドバーを開く"
   - tablist:
     - tab "チャット" [selected]
-    - tab "サマリー"
     - tab "軌跡"
   - button "その他の会話ビュー"
 - text: "Using ONE run_code program: run bash `echo CODE_ROUND_OK`, then read the file missing.txt catching its error in the program. Use `inspect(...)` to display an object with both outcomes. Then reply DONE and stop. {{clock}}"
