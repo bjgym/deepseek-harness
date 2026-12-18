@@ -1495,15 +1495,16 @@ describe('SessionObservationReader streaming window lifecycle', () => {
     try {
       ctx.sessions.registerMessageProjection(projection)
       const meta = header('window-message-projection')
+      const events: SessionEvent[] = [
+        messageEvent(0, 'original'),
+        {
+          type: 'test/cold-projection', seq: SessionSeq(1), time: 2,
+          data: { target: SessionSeq(0) },
+        },
+      ]
       const store = new Map([[meta.id, {
         header: meta,
-        events: [
-          messageEvent(0, 'original'),
-          {
-            type: 'test/cold-projection', seq: SessionSeq(1), time: 2,
-            data: { target: SessionSeq(0) },
-          },
-        ],
+        events,
         revision: 'r1',
       }]])
       const counters: StubCounters = { stat: 0, open: 0, read: 0 }
