@@ -90,10 +90,6 @@ export interface LlmErrorOptions extends ErrorOptions {
   requestId?: ProviderRequestId
   /** Positive count of additional oldest retained image occurrences to offload; only with `IMAGE_OFFLOAD_REQUIRED`. */
   offloadImages?: number
-  /** Serialized request-body bytes reported with `REQUEST_TOO_LARGE`. */
-  requestBytes?: number
-  /** Serialized request-body byte limit reported with `REQUEST_TOO_LARGE`. */
-  maxRequestBytes?: number
 }
 
 /**
@@ -127,14 +123,6 @@ export class LlmError extends HarnessError {
       && (typeof options.requestId !== 'string' || options.requestId.length === 0)) {
       throw new Error('LlmError requestId must be a non-empty string')
     }
-    if (options?.requestBytes !== undefined
-      && (!Number.isSafeInteger(options.requestBytes) || options.requestBytes <= 0)) {
-      throw new Error('LlmError requestBytes must be a positive safe integer')
-    }
-    if (options?.maxRequestBytes !== undefined
-      && (!Number.isSafeInteger(options.maxRequestBytes) || options.maxRequestBytes <= 0)) {
-      throw new Error('LlmError maxRequestBytes must be a positive safe integer')
-    }
     super(message, code, options)
     this.name = 'LlmError'
     this.failure = Object.freeze({
@@ -144,8 +132,6 @@ export class LlmError extends HarnessError {
       ...options?.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: options.providerRetryAfterMs },
       ...options?.requestId === undefined ? {} : { requestId: options.requestId },
       ...options?.offloadImages === undefined ? {} : { offloadImages: options.offloadImages },
-      ...options?.requestBytes === undefined ? {} : { requestBytes: options.requestBytes },
-      ...options?.maxRequestBytes === undefined ? {} : { maxRequestBytes: options.maxRequestBytes },
     })
   }
 

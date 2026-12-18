@@ -320,10 +320,7 @@ class RequestLimitCompaction extends TestCompactionEngine {
     if (this.calls.length < this.failures) {
       this.calls.push({ input, signal })
       throw this.failureCode === 'REQUEST_TOO_LARGE'
-        ? new LlmError('summary request is too large', 'REQUEST_TOO_LARGE', {
-          requestBytes: 2_000,
-          maxRequestBytes: 1_600,
-        })
+        ? new LlmError('summary request is too large', 'REQUEST_TOO_LARGE')
         : new LlmError('summary context window is too small', 'CONTEXT_WINDOW_EXCEEDED')
     }
     return super.summarize(input, agent, signal)
@@ -1412,7 +1409,7 @@ describe('compaction region transaction', () => {
       nodes[0]!,
       nodes[nodes.length - 1]!,
       agent(session, MODEL),
-    )).rejects.toMatchObject({ code: 'REQUEST_TOO_LARGE', failure: { maxRequestBytes: 1_600 } })
+    )).rejects.toMatchObject({ code: 'REQUEST_TOO_LARGE' })
     expect(compact.calls.length).toBeGreaterThan(1)
     expect(compact.calls.length).toBeLessThan(8)
     expect(compact.calls.at(-1)!.input.messages.length)

@@ -729,10 +729,7 @@ describe('provider-routed retry policy', () => {
 
   it('does not retry a deterministic request-size rejection under always mode', async () => {
     const adapter = new ScriptedAdapter([
-      new LlmError('request body exceeds maxRequestBytes', 'REQUEST_TOO_LARGE', {
-        requestBytes: 200,
-        maxRequestBytes: 100,
-      }),
+      new LlmError('request body exceeds the provider limit', 'REQUEST_TOO_LARGE'),
       textResponse('must not be requested'),
     ])
     ;({ ctx: context } = await harness(adapter, { mock: alwaysConfig({ initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 }) }))
@@ -749,7 +746,7 @@ describe('provider-routed retry policy', () => {
     expect(agent.session.snapshotEvents().filter(event => event.type === 'turn/end').at(-1)?.data.reason)
       .toMatchObject({
         kind: 'error',
-        error: { code: 'REQUEST_TOO_LARGE', requestBytes: 200, maxRequestBytes: 100 },
+        error: { code: 'REQUEST_TOO_LARGE' },
       })
   })
 

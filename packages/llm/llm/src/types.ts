@@ -63,10 +63,6 @@ export interface LlmFailure {
    * selected occurrences in an `image/offload` event and retries the step.
    */
   readonly offloadImages?: number
-  /** Serialized JSON request-body bytes reported by an adapter or provider with `REQUEST_TOO_LARGE`. */
-  readonly requestBytes?: number
-  /** Serialized request-body byte limit reported by an adapter or provider with `REQUEST_TOO_LARGE`. */
-  readonly maxRequestBytes?: number
 }
 
 /** Plain text visible to the end user. */

@@ -416,25 +416,16 @@ function isRequestLimitError(error: unknown): error is LlmError {
  * @param dependencies - token meter and transaction dependencies.
  * @param session - session supplying the current surface.
  * @param prepared - range whose summary request exceeded a limit.
- * @param error - structured request-limit failure from the summarizer.
  * @returns a smaller validated preparation, or `undefined` when no smaller balanced prefix fits.
  */
 function shrinkPreparedRange(
   dependencies: RegionDependencies,
   session: Session,
   prepared: PreparedCompaction,
-  error: LlmError,
 ): PreparedCompaction | undefined {
   const currentTokens = prepared.shadowedRouteTokenCount
   if (currentTokens <= 0) return undefined
-  let ratio = 0.5
-  const failure = error.failure
-  if (error.code === REQUEST_TOO_LARGE_CODE
-    && failure.requestBytes !== undefined
-    && failure.maxRequestBytes !== undefined
-    && failure.requestBytes > failure.maxRequestBytes) {
-    ratio = Math.min(0.75, Math.max(0.1, (failure.maxRequestBytes / failure.requestBytes) * 0.8))
-  }
+  const ratio = 0.5
   const targetTokens = Math.floor(currentTokens * ratio)
   if (targetTokens <= 0 || targetTokens >= currentTokens) return undefined
 
@@ -486,7 +477,7 @@ async function summarizeCompaction(
       if (signal?.aborted === true) throw error
       assertStable(dependencies, agent.session, prepared)
       if (isRequestLimitError(error) && fitAttempts < MAX_FIT_ATTEMPTS) {
-        const shrunk = shrinkPreparedRange(dependencies, agent.session, prepared, error)
+        const shrunk = shrinkPreparedRange(dependencies, agent.session, prepared)
         if (shrunk !== undefined) {
           fitAttempts += 1
           prepared = shrunk
