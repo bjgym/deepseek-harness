@@ -1,4 +1,7 @@
 import { Context } from '@deepseek-ai/cordis'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
@@ -6,8 +9,11 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-session-title'
 import type { SessionData } from '@deepseek-ai/dsh-session-data'
+import * as sqlitePersistence from '@deepseek-ai/dsh-session-persistence-sqlite'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
@@ -20,7 +26,9 @@ import {
   type ApiSessionCreateRequest,
 } from '../src/agent.ts'
 import { SessionCommandController } from '../src/commands.ts'
-import { createServiceBackedSession, installSessionReadTestServices, testSessionPersistence } from './test-remote.ts'
+import {
+  createServiceBackedSession, installSessionReadTestServices, storeSession, testSessionPersistence,
+} from './test-remote.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
 async function expectFailure(operation: Promise<unknown>, code: string): Promise<void> {
@@ -339,5 +347,60 @@ describe('Session fork failures', () => {
     expect(forked.sessionId).toMatch(/^session-/)
     expect(create).toHaveBeenCalledOnce()
     await ctx.fiber.dispose()
+  })
+
+  it('forks a cold SQLite Session across bounded tail and prefix reads', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-fork-cold-sqlite-'))
+    const ctx = await baseContext()
+    try {
+      ctx.provide('workspaceRegistry', { list: () => [] } as never)
+      await ctx.plugin(sqlitePersistence, { root, compression: 'none' })
+      const id = brandString<SessionId>('cold-sqlite-fork-source')
+      const tailEvents: SessionEvent[] = Array.from({ length: 70 }, (_, index) => ({
+        type: 'session/title',
+        seq: SessionSeq(3 + index),
+        time: 4 + index,
+        data: { title: `tail-${String(index)}`, messageSeqs: [], source: { kind: 'user' } },
+      }))
+      const events: SessionEvent[] = [
+        { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+        {
+          type: 'user/message', seq: SessionSeq(1), time: 2,
+          data: createUserMessage({
+            content: [{ type: 'text', text: 'work' }], source: { kind: 'user' },
+          }),
+          surfaceOp: 'append',
+        },
+        {
+          type: 'turn/end', seq: SessionSeq(2), time: 3,
+          data: { turn: 1, reason: { kind: 'completed' } },
+        },
+        ...tailEvents,
+      ]
+      const header: SessionHeader = {
+        version: SESSION_FORMAT_VERSION, id, createdAt: 1, isSeeded: false, cwd: '/workspace',
+      }
+      await storeSession(ctx, header, events)
+      const create = vi.spyOn(ctx.agents, 'createFromData').mockImplementation(
+        async (data: SessionData) => {
+          expect(data.inheritedEventCount).toBe(events.length)
+          expect(await data.readEvents()).toEqual([
+            ...events,
+            expect.objectContaining({ type: 'session/end-seed', seq: events.length }),
+          ])
+          await data.close()
+          return resolvedHandle(ctx, data.header.id)
+        },
+      )
+      const controller = new SessionCommandController(ctx, controllerAgents(ctx), '/default')
+
+      const forked = await controller.fork({ sessionId: id })
+
+      expect(forked.sessionId).toMatch(/^session-/)
+      expect(create).toHaveBeenCalledOnce()
+    } finally {
+      await ctx.fiber.dispose()
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })
