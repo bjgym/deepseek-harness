@@ -341,6 +341,8 @@ function closeColdData(data: ReadonlySessionData): void {
  * (least-recently-used unpinned entries are evicted past the capacity), and
  * entries pinned by active leases survive eviction and replacement — a lease's
  * cut stays valid for the lease lifetime even after a newer revision lands.
+ * Disposing the owning context clears the cache and closes unpinned streaming
+ * windows; pinned windows close when their last lease releases.
  */
 export class SessionObservationReader {
   private readonly cache = new Map<SessionId, PreparedEntry>()
@@ -354,7 +356,9 @@ export class SessionObservationReader {
     private readonly ctx: Context,
     private readonly cacheCapacity: number = SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE,
     private readonly isUnderPressure: () => boolean = () => false,
-  ) {}
+  ) {
+    ctx.effect(() => () => this.dispose(), 'sessionQuery.observations()')
+  }
 
   /**
    * Observe one live-preferred Session and retain a cold preparation until disposal.
@@ -699,6 +703,21 @@ export class SessionObservationReader {
       evicted += 1
     }
     return evicted
+  }
+
+  /**
+   * Release cached streaming windows when the owning context disposes.
+   * Unpinned entries close now; a pinned entry closes when its last lease releases.
+   */
+  private async dispose(): Promise<void> {
+    const entries = [...this.cache.values()]
+    this.cache.clear()
+    await Promise.all(entries.map(async (entry) => {
+      if (entry.refs > 0 || !(entry.data instanceof ColdStreamSessionData)) return
+      await entry.data.close().catch((_closeError: unknown) => {
+        // The owning context is gone; its discarded views cannot report closure failures.
+      })
+    }))
   }
 
   /** Build one disposable lease over a cached entry, pinning it until every lease releases. */

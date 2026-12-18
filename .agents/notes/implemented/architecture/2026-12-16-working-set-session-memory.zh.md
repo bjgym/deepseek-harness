@@ -26,7 +26,7 @@ append-only 的持久 Session 日志仍然是完整权威。Host 内存是工作
 
 `SessionPersistence.openReadWindow` 返回固定在一个 header、继承 cut 与已存事件计数上的窗口；后端无法服务时返回 `undefined`。打开不获取写所有权，也不物化完整日志；之后表示形式变化会使读取以 `SessionReadWindowUnavailableError` 拒绝。JSONL provider 服务 current-format、未 seed、Zstandard 编码的日志，包括活跃写者的持久前缀，并对 torn tail 与历史 generation 回退。SQLite 直接服务内联行，不做 read-open 预热，并拒绝已归档行。
 
-人类历史页走 `HistoryController.events`。普通冷 Session 首先尝试钉住的已存窗口；有界反向读取沿用现有的消息、Turn、source 组与编码字节切分规则，并跨块读取以补齐 source 组。需要跨事件 surface 或 projection 校验的记录，在钉住前缀上使用 `validateStoredHistorySurface`。不可用窗口、校验失败、活跃 Session 与不支持的产物回退到完整 observation 路径；它们绝不产生缩短的页面。Follow opening 获取精确 observation；对具有有限读取窗口的当前未 seeded 日志，该观察在流式读取期间折叠每个活跃状态与 surface，而不物化日志，并且只在事件图的估算大小不超过固定上限时保留事件体。message-projection 事件、不可用窗口、折叠进行期间登记的状态，以及缓存流式基线之后登记的状态会回退到完整读取。流式观察拥有其读取窗口：淘汰、替换、迟到状态重流或未缓存租约结束会关闭它；被钉住的条目保持窗口打开直到最后一个租约释放，被实时接入或中止丢弃的流立即关闭。Follow 随后在该 observation 上通过钉住范围窗口切出 opening 记录。`HistoryController` 把 `historyPageBytes` 用作软预算：固定 follow 字段绝不拆分，单条记录或 append-origin source 组超出预算时整体发送。
+人类历史页走 `HistoryController.events`。普通冷 Session 首先尝试钉住的已存窗口；有界反向读取沿用现有的消息、Turn、source 组与编码字节切分规则，并跨块读取以补齐 source 组。需要跨事件 surface 或 projection 校验的记录，在钉住前缀上使用 `validateStoredHistorySurface`。不可用窗口、校验失败、活跃 Session 与不支持的产物回退到完整 observation 路径；它们绝不产生缩短的页面。Follow opening 获取精确 observation；对具有有限读取窗口的当前未 seeded 日志，该观察在流式读取期间折叠每个活跃状态与 surface，而不物化日志，并且只在事件图的估算大小不超过固定上限时保留事件体。message-projection 事件、不可用窗口、折叠进行期间登记的状态，以及缓存流式基线之后登记的状态会回退到完整读取。流式观察拥有其读取窗口：上下文销毁、淘汰、替换、迟到状态重流或未缓存租约结束会关闭它；被钉住的条目保持窗口打开直到最后一个租约释放，被实时接入或中止丢弃的流立即关闭。Follow 随后在该 observation 上通过钉住范围窗口切出 opening 记录。`HistoryController` 把 `historyPageBytes` 用作软预算：固定 follow 字段绝不拆分，单条记录或 append-origin source 组超出预算时整体发送。
 
 ### 软内存压力
 
@@ -40,7 +40,7 @@ append-only 的持久 Session 日志仍然是完整权威。Host 内存是工作
 
 ### Provider 请求失败与压缩
 
-模型请求不按字节大小预先测量或拒绝；适配器将其发给提供方，也不经过 Gateway 帧上限。`REQUEST_TOO_LARGE` 仍是适配器或提供方可以报告的失败 code，在报告时携带 `requestBytes` / `maxRequestBytes`。该 code 不是默认重试选项，`dsh-llm-retry` 不会对它应用 always-mode 回退重试；只有记录持久进展的下游恢复（例如压缩）可以请求重试。
+模型请求不按字节大小预先测量或拒绝；适配器将其发给提供方，也不经过 Gateway 帧上限。`REQUEST_TOO_LARGE` 仍是适配器或提供方可以报告的失败 code。该 code 不是默认重试选项，`dsh-llm-retry` 不会对它应用 always-mode 回退重试；只有记录持久进展的下游恢复（例如压缩）可以请求重试。
 
 压缩对自己发出的摘要请求负责。自动压力、模型切换压力、提供方确认的溢出恢复与手动压缩都会按接收摘要的路由解析出的上下文窗口预检范围选择：预留输出 token、请求头开销与 1,024-token 余量，输入预算约为窗口的 90%；测量路由与摘要路由相同时复用已解析元数据，上一个或显式配置的摘要路由则自行解析元数据。容量缺失或元数据解析失败时跳过预检，直接调用 `compactRegion` 的调用方仍自行给出范围。任何以 `REQUEST_TOO_LARGE` 或 `CONTEXT_WINDOW_EXCEEDED` 形式失败的摘要请求，都会在同一个压缩事务内把所选范围向起点收缩，同时保持末端平衡边界并限制为最多六次本地尝试，复用同一事务与持久标记。此类失败可能来自适配器或提供方，并触发下一次更小尝试。若没有更小的平衡前缀能装下，则保留结构化上限错误且不写入检查点；Session 历史绝不被静默裁剪。
 

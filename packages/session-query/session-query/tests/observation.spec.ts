@@ -1549,6 +1549,28 @@ describe('SessionObservationReader streaming window lifecycle', () => {
       await ctx.fiber.dispose()
     }
   })
+
+  it('closes cached streaming windows when the owning context disposes', async () => {
+    const ctx = await readerContext()
+    const meta = header('window-owner-dispose')
+    const store = new Map([[meta.id, {
+      header: meta,
+      events: [messageEvent(0, 'cached')],
+      revision: 'r1',
+    }]])
+    const counters: StubCounters = { stat: 0, open: 0, read: 0 }
+    ctx.provide('sessionPersistence', stubPersistence(store, counters, {
+      readWindow: { iterate: true },
+    }))
+    const reader = new SessionObservationReader(ctx)
+    {
+      using observed = await reader.read(meta.id)
+      expect(observed.source).toBe('prepared')
+    }
+    expect(counters.windowClose ?? 0).toBe(0)
+    await ctx.fiber.dispose()
+    expect(counters.windowClose).toBe(1)
+  })
 })
 
 describe('SessionObservationReader Session data', () => {

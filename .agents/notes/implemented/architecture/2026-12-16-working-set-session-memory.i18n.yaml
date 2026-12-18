@@ -15,14 +15,14 @@
   en: 8141b8ee61261731
   zh: 55c0012ba3795a03
 /agent-note-working-set-session-memory-for-durable-history/decision/bounded-stored-history-reads:
-  en: 72f2504c0ee22ef5
-  zh: 878f6c08a06acce1
+  en: e74c47faebf30aec
+  zh: 35b6031115f2652e
 /agent-note-working-set-session-memory-for-durable-history/decision/soft-memory-pressure:
   en: 1c3e50f695e50c99
   zh: d7e3443ebdc8cb91
 /agent-note-working-set-session-memory-for-durable-history/decision/provider-request-failures-and-compaction:
-  en: b88c130eb38bcf8d
-  zh: 926daf986b69b97a
+  en: 60c73a03dd884fbb
+  zh: a0cdcb8d30a67ce0
 /agent-note-working-set-session-memory-for-durable-history/decision/incomplete-assistant-output:
   en: 61f9629fa117abcc
   zh: b08044e7d4d06e34
