@@ -1068,17 +1068,8 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
  */
 export async function rawSessionLog(session: Session): Promise<string> {
   const encodedEvents = (await session.readEvents()).map((event): SessionFormatEvent => ({
-    type: event.type,
-    seq: event.seq,
-    time: event.time,
+    ...event,
     data: toSessionFormatJsonValue(event.data),
-    ...event.ignorable === true ? { ignorable: true } : {},
-    ...'surfaceOp' in event && event.surfaceOp !== undefined
-      ? { surfaceOp: toSessionFormatJsonValue(event.surfaceOp) }
-      : {},
-    ...'sourceEventSeqs' in event && event.sourceEventSeqs !== undefined
-      ? { sourceEventSeqs: toSessionFormatJsonValue(event.sourceEventSeqs) }
-      : {},
   }))
   const header = sessionFormatCatalog.encodeCurrentHeader({
     ...session.header,
