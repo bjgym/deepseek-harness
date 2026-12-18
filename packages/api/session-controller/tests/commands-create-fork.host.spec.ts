@@ -308,4 +308,36 @@ describe('Session fork failures', () => {
     expect(data.header.agentPreset).toBe('minimal')
     await ctx.fiber.dispose()
   })
+
+  it('scans the tail of a long completed prefix before forking', async () => {
+    const ctx = await baseContext()
+    ctx.provide('workspaceRegistry', { list: () => [] } as never)
+    const source = await completedSession(ctx, 'tail-scan-source', '/workspace')
+    for (let index = 0; index < 70; index += 1) {
+      source.append('session/title', {
+        title: `tail-${String(index)}`,
+        messageSeqs: [],
+        source: { kind: 'user' },
+      })
+    }
+    const events = source.snapshotEvents()
+    const create = vi.spyOn(ctx.agents, 'createFromData').mockImplementation(
+      async (data: SessionData) => {
+        expect(data.inheritedEventCount).toBe(events.length)
+        expect(await data.readEvents()).toEqual([
+          ...events,
+          expect.objectContaining({ type: 'session/end-seed', seq: events.length }),
+        ])
+        await data.close()
+        return resolvedHandle(ctx, data.header.id)
+      },
+    )
+    const controller = new SessionCommandController(ctx, controllerAgents(ctx), '/default')
+
+    const forked = await controller.fork({ sessionId: source.id })
+
+    expect(forked.sessionId).toMatch(/^session-/)
+    expect(create).toHaveBeenCalledOnce()
+    await ctx.fiber.dispose()
+  })
 })

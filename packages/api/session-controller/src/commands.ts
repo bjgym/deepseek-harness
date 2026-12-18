@@ -67,18 +67,54 @@ export function hasPromptContent(content: readonly PromptContentCandidate[]): bo
   return content.some(part => part.type !== 'text' || part.text.trim().length > 0)
 }
 
+/** Event count read from the tail per boundary scan; the usual tail fits one chunk. */
+const FORK_BOUNDARY_SCAN_EVENTS = 64
+
+/**
+ * Whether an event after the last completed turn starts a new boundary.
+ * @param event - event following the completed turn.
+ * @returns whether the next turn or inbox acceptance makes the boundary cut.
+ */
+function endsCompletedPrefix(event: SessionEvent): boolean {
+  return event.type === 'turn/start'
+    || (event.type === 'user/message' && event.surfaceOp === 'append')
+    || event.type === 'agent/inbox/spliced'
+}
+
 /**
  * Resolve the omitted-`atSeq` default to the latest completed-turn prefix,
- * including standalone events before the next turn begins.
+ * including standalone events before the next turn begins. Scan bounded
+ * storage ranges from the tail so a long cold Session does not need every
+ * event body before the fork read.
+ * @param data - observed Session data in either live or cold form.
+ * @returns the last completed prefix boundary, or `undefined` without a turn end.
  */
-function latestCompletedPrefixBoundary(events: readonly SessionEvent[]): SessionSeq | undefined {
-  const lastTurnEnd = events.findLast(event => event.type === 'turn/end')
+async function latestCompletedPrefixBoundary(data: SessionObservation['data']): Promise<SessionSeq | undefined> {
+  const count = Number(data.seq)
+  if (count === 0) return undefined
+  let lastTurnEnd: SessionSeq | undefined
+  for (let end = count; end > 0 && lastTurnEnd === undefined;) {
+    const start = Math.max(0, end - FORK_BOUNDARY_SCAN_EVENTS)
+    const events = await data.readEvents(SessionLogOffset(start), SessionLogOffset(end))
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index]
+      if (event?.type === 'turn/end') {
+        lastTurnEnd = event.seq
+        break
+      }
+    }
+    end = start
+  }
   if (lastTurnEnd === undefined) return undefined
-  let boundary = lastTurnEnd.seq
-  for (const next of events.slice(boundary + 1)) {
-    if (next.type === 'turn/start' || (next.type === 'user/message' && next.surfaceOp === 'append')
-      || next.type === 'agent/inbox/spliced') break
-    boundary = next.seq
+  let boundary = lastTurnEnd
+  for (let start = Number(lastTurnEnd) + 1; start < count;) {
+    const end = Math.min(count, start + FORK_BOUNDARY_SCAN_EVENTS)
+    const events = await data.readEvents(SessionLogOffset(start), SessionLogOffset(end))
+    for (const next of events) {
+      if (endsCompletedPrefix(next)) return boundary
+      boundary = next.seq
+    }
+    start = end
   }
   return boundary
 }
@@ -274,7 +310,7 @@ export class SessionCommandController {
     if (request.origin === 'side' && source.header.origin === 'side') {
       throw new RemoteError('gateway/bad-request', 'a side conversation cannot be the source of another side conversation', {})
     }
-    const boundary = atSeq ?? latestCompletedPrefixBoundary(await source.data.readEvents())
+    const boundary = atSeq ?? await latestCompletedPrefixBoundary(source.data)
     if (boundary === undefined || boundary > source.cursor) {
       throw new RemoteError(
         'session/fork-unavailable',
