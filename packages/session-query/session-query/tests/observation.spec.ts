@@ -1490,15 +1490,24 @@ describe('SessionObservationReader streaming window lifecycle', () => {
     }
   })
 
-  it('falls back to a complete read for a message projection and closes the streaming window', async () => {
+  it('restarts a message projection through the bounded window with full surface bodies', async () => {
     const ctx = await readerContext()
     try {
-      ctx.sessions.registerMessageProjection(projection)
+      const seen: SessionSeq[] = []
+      const recording: SessionMessageProjection<'test/cold-projection'> = {
+        ...projection,
+        project(event, context) {
+          seen.push(event.data.target)
+          return projection.project(event, context)
+        },
+      }
+      ctx.sessions.registerMessageProjection(recording)
       const meta = header('window-message-projection')
       const events: SessionEvent[] = [
         messageEvent(0, 'original'),
+        ...Array.from({ length: 70 }, (_, index) => messageEvent(index + 1, `tail-${String(index)}`)),
         {
-          type: 'test/cold-projection', seq: SessionSeq(1), time: 2,
+          type: 'test/cold-projection', seq: SessionSeq(71), time: 72,
           data: { target: SessionSeq(0) },
         },
       ]
@@ -1511,11 +1520,16 @@ describe('SessionObservationReader streaming window lifecycle', () => {
       ctx.provide('sessionPersistence', stubPersistence(store, counters, {
         readWindow: { iterate: true },
       }))
-      using observed = await new SessionObservationReader(ctx).read(meta.id, { projectionMode: 'all' })
-      expect(observed.source).toBe('prepared')
-      expect(observed.persistedEventCount).toBe(2)
-      expect(counters.open).toBe(1)
-      expect(counters.windowRead ?? 0).toBeGreaterThan(0)
+      {
+        using observed = await new SessionObservationReader(ctx).read(meta.id, { projectionMode: 'all' })
+        expect(observed.source).toBe('prepared')
+        expect(observed.persistedEventCount).toBe(72)
+        expect(counters.open).toBe(0)
+        expect(counters.windowRead ?? 0).toBeGreaterThan(0)
+        expect(seen).toEqual([SessionSeq(0)])
+      }
+      expect(counters.windowClose ?? 0).toBe(0)
+      await ctx.fiber.dispose()
       expect(counters.windowClose).toBe(1)
     } finally {
       await ctx.fiber.dispose()

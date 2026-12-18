@@ -123,7 +123,7 @@ kind: "package-reference"
 
 每个观察都以 `data` 暴露一个 `ReadonlySessionData`：冷数据反映观察到的日志，live 数据是 Session 的转发视图，可以越过 `cursor` 继续前进。观察的 events、cursor、revision、已存储事件计数与投影基线保持固定。任何数据都可以用 `observation.data.getState(key)` 按 key 读取其 `sessionData` 服务上登记的状态；已登记的投影通过 `sessionProjections.getProjections(observation.data, keys?)` 或登记句柄读取。
 
-冷观察从不构造 `Session`，也不追加恢复标记。`projectionMode: 'all'` 时，完整读取先从匹配的投影缓存行恢复状态，再通过 `sessionProjections.getProjections(data)` 读取所有已登记单元；对具有有限读取窗口的当前未 seeded 日志，观察则改为一次流式读取，折叠每个活跃状态与 surface validator，再从这些 cell 读取同样的单元，并在日志包含已登记 message-projection 事件时回退到完整读取。在流式折叠进行期间新登记的状态会让该次观察改走完整读取；在缓存流式基线之后新登记的状态会在下一次读取时从存储重新开始。投影失败会拒绝该观察。`projectionMode: 'none'` 时，观察不操作投影状态。每份观察租约都应在读取结束后释放。
+冷观察从不构造 `Session`，也不追加恢复标记。`projectionMode: 'all'` 时，完整读取先从匹配的投影缓存行恢复状态，再通过 `sessionProjections.getProjections(data)` 读取所有已登记单元；对具有有限读取窗口的当前未 seeded 日志，观察则改为一次流式读取，折叠每个活跃状态与 surface validator，再从这些 cell 读取同样的单元；当日志包含已登记 message-projection 事件时，它会在同一有限窗口内以完整 surface 事件体重跑 surface 校验。在流式折叠进行期间新登记的状态会让该次观察改走完整读取；在缓存流式基线之后新登记的状态会在下一次读取时从存储重新开始。投影失败会拒绝该观察。`projectionMode: 'none'` 时，观察不操作投影状态。每份观察租约都应在读取结束后释放。
 
 ### 有界历史窗口
 

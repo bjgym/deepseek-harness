@@ -96,8 +96,8 @@ interface PreparedEntry {
   refs: number
 }
 
-/** Thrown when a streaming baseline meets a registered message-projection event and must use the complete read. */
-class ColdStreamNeedsFullRead extends Error {}
+/** Thrown when a compact streaming baseline meets a message-projection event and must retry with full bodies. */
+class ColdStreamNeedsSurfaceBodies extends Error {}
 
 /** Deep-freeze one JSON event graph without importing a utility dependency into this query service. */
 function freezeEventGraph<T>(value: T): T {
@@ -505,9 +505,10 @@ export class SessionObservationReader {
   /**
    * Try a bounded cold projection observation: fold every live state and fold
    * the surface while streaming through a stored read window, retaining only
-   * state cells, closers, and the data view. Message-projection events, seeded
-   * logs, historical formats, and backends without a read window use the
-   * complete read instead.
+   * state cells, closers, and the data view. A compact surface pass restarts
+   * with full surface bodies when a message-projection event needs them;
+   * seeded logs, historical formats, backends without a read window, and a
+   * state registered mid-fold use the complete read instead.
    * @param sessionId - stored Session identity.
    * @param signal - optional cancellation.
    * @returns data with folded state cells, or `undefined` when the complete read is required.
@@ -527,20 +528,21 @@ export class SessionObservationReader {
       throw mapPersistenceFailure(sessionId, error)
     }
     if (window === undefined) return undefined
+    const source = window
     let retainedWindow = false
     try {
-      if (window.header.id !== sessionId) {
+      if (source.header.id !== sessionId) {
         throw new SessionQueryError(
-          `session persistence returned "${window.header.id}" for "${sessionId}"`,
+          `session persistence returned "${source.header.id}" for "${sessionId}"`,
           'SESSION_QUERY_SOURCE_CONFLICT',
         )
       }
-      if (window.header.isSeeded || window.inheritedEventCount !== 0) {
+      if (source.header.isSeeded || source.inheritedEventCount !== 0) {
         return undefined
       }
       let header: SessionHeader
       try {
-        header = checkSessionLog(sessionId, window.header, [], SessionLogOffset(0), 'detached').header
+        header = checkSessionLog(sessionId, source.header, [], SessionLogOffset(0), 'detached').header
       } catch (error: unknown) {
         throw new HarnessError(
           `stored session "${sessionId}" is corrupt: ${errorMessage(error)}`,
@@ -548,83 +550,98 @@ export class SessionObservationReader {
           { cause: error },
         )
       }
-      const data = new ColdStreamSessionData(header, window.eventCount, service, window)
       const messageProjections = this.ctx.sessions.messageProjections
-      const projectionTypes = new Set(messageProjections.map(projection => projection.type))
-      const validator = createStoredSurfaceValidator(messageProjections, { compactSurfaceBodies: true })
-      const tracker = new OpenTurnTracker({ kind: 'interrupted' })
-      const chunks = (async function* (): AsyncGenerator<readonly SessionEvent[]> {
-        let expected = 0
-        const accept = (events: readonly SessionEvent[]): SessionEvent[] => {
-          const validated: SessionEvent[] = []
-          for (const event of events) {
-            if (projectionTypes.has(event.type)) throw new ColdStreamNeedsFullRead()
-            const checked = validateSeedEvent(event, expected, 'detached')
-            validator.validate(checked)
-            tracker.observe(checked)
-            data.retainEvent(checked)
-            validated.push(checked)
-            expected += 1
-          }
-          return validated
-        }
-        if (window.iterate !== undefined) {
-          for await (const page of window.iterate(signal === undefined ? undefined : { signal })) {
-            const validated = accept(page.events)
-            if (validated.length > 0) yield validated
-          }
-        } else {
-          for (let offset = 0; offset < window.eventCount; offset += COLD_PROJECTION_CHUNK_EVENTS) {
-            signal?.throwIfAborted()
-            const length = Math.min(COLD_PROJECTION_CHUNK_EVENTS, window.eventCount - offset)
-            const page = await window.read(offset, length, signal === undefined ? undefined : { signal })
-            if (page.events.length !== length) {
-              throw new Error(
-                `stored session "${sessionId}" returned ${String(page.events.length)} events at seq ${String(offset)} where ${String(length)} were required`,
-              )
+      const stream = async (compact: boolean, iterate: boolean): Promise<ReadonlySessionData | undefined> => {
+        const data = new ColdStreamSessionData(header, source.eventCount, service, source)
+        const projectionTypes = new Set(messageProjections.map(projection => projection.type))
+        const validator = createStoredSurfaceValidator(
+          messageProjections,
+          compact ? { compactSurfaceBodies: true } : undefined,
+        )
+        const tracker = new OpenTurnTracker({ kind: 'interrupted' })
+        const chunks = (async function* (): AsyncGenerator<readonly SessionEvent[]> {
+          let expected = 0
+          const accept = (events: readonly SessionEvent[]): SessionEvent[] => {
+            const validated: SessionEvent[] = []
+            for (const event of events) {
+              if (compact && projectionTypes.has(event.type)) throw new ColdStreamNeedsSurfaceBodies()
+              const checked = validateSeedEvent(event, expected, 'detached')
+              validator.validate(checked)
+              tracker.observe(checked)
+              data.retainEvent(checked)
+              validated.push(checked)
+              expected += 1
             }
-            const validated = accept(page.events)
-            if (validated.length > 0) yield validated
+            return validated
           }
-        }
-        if (expected !== window.eventCount) {
-          throw new Error(
-            `stored session "${sessionId}" streamed ${String(expected)} events where ${String(window.eventCount)} were required`,
+          if (iterate && source.iterate !== undefined) {
+            for await (const page of source.iterate(signal === undefined ? undefined : { signal })) {
+              const validated = accept(page.events)
+              if (validated.length > 0) yield validated
+            }
+          } else {
+            for (let offset = 0; offset < source.eventCount; offset += COLD_PROJECTION_CHUNK_EVENTS) {
+              signal?.throwIfAborted()
+              const length = Math.min(COLD_PROJECTION_CHUNK_EVENTS, source.eventCount - offset)
+              const page = await source.read(offset, length, signal === undefined ? undefined : { signal })
+              if (page.events.length !== length) {
+                throw new Error(
+                  `stored session "${sessionId}" returned ${String(page.events.length)} events at seq ${String(offset)} where ${String(length)} were required`,
+                )
+              }
+              const validated = accept(page.events)
+              if (validated.length > 0) yield validated
+            }
+          }
+          if (expected !== source.eventCount) {
+            throw new Error(
+              `stored session "${sessionId}" streamed ${String(expected)} events where ${String(source.eventCount)} were required`,
+            )
+          }
+          const closers = tracker.closers()
+          const checkedClosers: SessionEvent[] = []
+          for (let index = 0; index < closers.length; index += 1) {
+            const closer = closers[index] as SessionEvent
+            const checked = validateSeedEvent(closer, source.eventCount + index, 'detached')
+            validator.validate(checked)
+            checkedClosers.push(checked)
+          }
+          data.setClosers(checkedClosers)
+          if (checkedClosers.length > 0) yield checkedClosers
+        })()
+        try {
+          await service.foldStatesFromEvents(data, chunks)
+        } catch (error: unknown) {
+          if (error instanceof ColdStreamNeedsSurfaceBodies) throw error
+          throwIfObservationAborted(signal)
+          if (error instanceof SessionQueryError || hasCode(error, SESSION_DATA_CORRUPT)) throw error
+          throw new HarnessError(
+            `stored session "${sessionId}" is corrupt: ${errorMessage(error)}`,
+            SESSION_DATA_CORRUPT,
+            { cause: error },
           )
         }
-        const closers = tracker.closers()
-        const checkedClosers: SessionEvent[] = []
-        for (let index = 0; index < closers.length; index += 1) {
-          const closer = closers[index] as SessionEvent
-          const checked = validateSeedEvent(closer, window.eventCount + index, 'detached')
-          validator.validate(checked)
-          checkedClosers.push(checked)
+        if (this.missingStreamedState(data)) {
+          // A state registered while the stream was folding has no cell in this
+          // baseline; the complete read folds every state registered now.
+          return undefined
         }
-        data.setClosers(checkedClosers)
-        if (checkedClosers.length > 0) yield checkedClosers
-      })()
+        return data
+      }
+      let data: ReadonlySessionData | undefined
       try {
-        await service.foldStatesFromEvents(data, chunks)
+        data = await stream(true, true)
       } catch (error: unknown) {
-        if (error instanceof ColdStreamNeedsFullRead) return undefined
+        if (!(error instanceof ColdStreamNeedsSurfaceBodies)) throw error
         throwIfObservationAborted(signal)
-        if (error instanceof SessionQueryError || hasCode(error, SESSION_DATA_CORRUPT)) throw error
-        throw new HarnessError(
-          `stored session "${sessionId}" is corrupt: ${errorMessage(error)}`,
-          SESSION_DATA_CORRUPT,
-          { cause: error },
-        )
+        data = await stream(false, false)
       }
-      if (this.missingStreamedState(data)) {
-        // A state registered while the stream was folding has no cell in this
-        // baseline; the complete read folds every state registered now.
-        return undefined
-      }
+      if (data === undefined) return undefined
       retainedWindow = true
       return data
     } finally {
       if (!retainedWindow) {
-        await window.close().catch((_closeError: unknown) => {
+        await source.close().catch((_closeError: unknown) => {
           // The completed baseline or its primary read/validation failure owns the result.
         })
       }
