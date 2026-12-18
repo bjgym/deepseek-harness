@@ -40,7 +40,7 @@ function openToolTurn(): SessionEvent[] {
         step: 1,
         message: createAssistantMessage({
           content: [{ type: 'tool-call', id: callId, name: 'bash', arguments: '{}' }],
-          source: { kind: 'model', provider: 'p', model: 'm' },
+          source: { provider: 'p', model: 'm' },
         }),
         stream: [],
       },
