@@ -49,7 +49,9 @@ export type ViewerImageReader = (
 /** One Session observation as this read uses it. */
 interface ObservedSession extends Disposable {
   readonly header: { readonly cwd?: string }
-  readonly events: readonly { readonly type: string; readonly data?: unknown }[]
+  readonly data: {
+    readEvents(): Promise<readonly { readonly type: string; readonly data?: unknown }[]>
+  }
   readonly projections?: Pick<ProjectionSnapshot, 'values'>
 }
 
@@ -177,9 +179,9 @@ export function imageDirectory(observed: Pick<ObservedSession, 'header' | 'proje
  * @param path - Normalized absolute path the reader asks for.
  * @returns True when an image the renderer shows for an assistant message resolves to `path`.
  */
-function referencesImage(observed: ObservedSession, path: string): boolean {
+async function referencesImage(observed: ObservedSession, path: string): Promise<boolean> {
   const cwd = imageDirectory(observed)
-  for (const event of observed.events) {
+  for (const event of await observed.data.readEvents()) {
     if (event.type !== 'assistant/message' || !isRecord(event.data) || !isRecord(event.data.message)) continue
     const content = event.data.message.content
     if (!Array.isArray(content)) continue
@@ -220,7 +222,7 @@ export function createViewerImageReader(ctx: Context): ViewerImageReader {
     let referenced = false
     for (const sessionId of sessionIds) {
       using observed = await query.observeSession(sessionId, { ...(signal === undefined ? {} : { signal }), projectionMode: 'all' })
-      if (referencesImage(observed, path)) {
+      if (await referencesImage(observed, path)) {
         referenced = true
         break
       }

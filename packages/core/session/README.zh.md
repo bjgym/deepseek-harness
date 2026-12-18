@@ -39,7 +39,7 @@ kind: "package-library"
 
 | 入口 | 导出 | 导入方 |
 |---|---|---|
-| `@deepseek-ai/dsh-session` | `/types` 导出的全部内容；`interface Session`、`interface SessionStore` 与 `interface StoredSurfaceValidator`；`Context.sessions`、四个 `session/*` 事件与 Typert `session` lookup 的声明；`adoptSessionEvent`、`snapshotSessionEvent`、`checkSessionLog`、`buildSessionHeader` 与 `needsInheritedSeedMarker`；`buildForkSeed` 与 `SessionForkError`；`interruptedTurnClosers`、`ToolCallRecovery`、`TOOL_NOT_STARTED` 与 `TOOL_OUTCOME_UNKNOWN`；`encodeSeqRanges` 与 `decodeSeqRanges`；`KNOWN_SESSION_EVENT_TYPES` 与 `MESSAGE_PROJECTION_EVENT_TYPES` | Host 代码 |
+| `@deepseek-ai/dsh-session` | `/types` 导出的全部内容；`interface Session`、`interface SessionStore` 与 `interface StoredSurfaceValidator`；`Context.sessions`、四个 `session/*` 事件与 Typert `session` lookup 的声明；`adoptSessionEvent`、`snapshotSessionEvent`、`checkSessionLog`、`validateSeedEvent`、`buildSessionHeader` 与 `needsInheritedSeedMarker`；`buildForkSeed` 与 `SessionForkError`；`interruptedTurnClosers`、`OpenTurnTracker`、`ToolCallRecovery`、`TOOL_NOT_STARTED` 与 `TOOL_OUTCOME_UNKNOWN`；`encodeSeqRanges` 与 `decodeSeqRanges`；`KNOWN_SESSION_EVENT_TYPES` 与 `MESSAGE_PROJECTION_EVENT_TYPES` | Host 代码 |
 | `@deepseek-ai/dsh-session/types` | 事件、头部与 surface 类型；`SESSION_FORMAT_VERSION`；构造函数 `SessionId`、`SessionSeq` 与 `SessionLogOffset`；四个类型守卫；`deriveEventMessage`；`validateSessionEventData`、`validateSurfaceMetadata` 与 `assertSourceEventReferences` | Client 代码；只需要这些导出的 Host 文件 |
 
 包根入口以 Host 类型声明 `Context.sessions`，Client 则在 [session-controller](../../api/session-controller/src/client/index.ts) 中以自己的类型声明同一个属性。TypeScript 不允许同一个程序中对同一属性有两个类型不同的声明，因此 Client 代码从不导入包根入口。此外 `/types` 不加载任何 `node:` 模块，而包根入口为校验头部导入了 `node:path`。
@@ -116,6 +116,7 @@ surface 事件（`system/message`、`developer/message`、`user/message`、`assi
 | `adoptSessionEvent(event)` | `validateSessionEventData` 与 `validateSurfaceMetadata` 检查的内容，以及消息事件的消息；它就地深度冻结该消息，并返回同一个对象 |
 | `snapshotSessionEvent(event)` | 在事件的 `structuredClone` 副本上执行与 `adoptSessionEvent` 相同的检查 |
 | `checkSessionLog(id, header, seed, inheritedEventCount, mode)` | 单个头部、其 seed 事件与继承切点；返回数组 Session 数据接管所有权的 `CheckSessionLogResult` |
+| `validateSeedEvent(event, index, mode)` | 索引为 `index` 的单条 seed 事件的无损 JSON 形式、信封与位置；`snapshot` 模式返回独立副本，否则返回同一事件 |
 
 追加、seed/restore 与事件 adoption/snapshot 会拒绝任何 `header.system` 及恰好为空的可选请求头字段（`tools: []`、`adapterDefaults: {}`），而不规范化输入。工具结果的 `data.error` 仅在一等消息的 `isError === true` 时允许存在；失败标识仍是可选的。Adoption 校验事件局部元数据，但不校验所引用的历史或替换端点是否属于 surface。
 
@@ -145,6 +146,8 @@ surface 事件（`system/message`、`developer/message`、`user/message`、`assi
 
 `ToolCallRecovery` 为实时步骤提供同样的跟踪：驱动方把每个已提交事件交给 `observe()`，并在关闭步骤前从 `results()` 读取待补的结果。
 
+`OpenTurnTracker` 为流式读取方提供增量形式：以关闭原因构造，把每个已提交事件交给 `observe()`，并在最后一个事件之后读取 `closers()`。它只保留开放的轮次与步骤游标以及待处理工具请求，不保留事件日志；`interruptedTurnClosers` 使用它。
+
 ### 编码序列号区间
 
 `encodeSeqRanges(values)` 与 `decodeSeqRanges(value, maxEntries?)` 在 `sourceEventSeqs` 列表的内存形式与更短的 JSON 形式之间转换。编码把每段三个及以上连续的序列号替换为包含两端的 `[start, end]` 对，因此 `[1, 2, 3, 5, 6, 9]` 变为 `[[1, 3], 5, 6, 9]`；不是严格递增的列表原样复制返回，不生成区间对。解码展开区间对，并在以下情况抛出 `TypeError`：值不是数组；条目既不是非负安全整数，也不是满足 `start <= end` 的 `[start, end]` 对；展开后的列表超过 `maxEntries`；含区间对的列表不是严格递增。
@@ -165,7 +168,7 @@ surface 事件（`system/message`、`developer/message`、`user/message`、`assi
 
 ### 设计理念
 
-本包包含 Session 日志的所有写入方与读取方共用的定义，不包含任何拥有日志的对象。每个函数都以参数形式接收它要处理的事件或头部；`ToolCallRecovery` 是唯一带可变状态的类，它保存的是待处理的工具请求，而不是事件。本包在运行时和类型位置上都不导入 Session 存储，因此使用这些定义的消费方不会加载存储的实现。
+本包包含 Session 日志的所有写入方与读取方共用的定义，不包含任何拥有日志的对象。每个函数都以参数形式接收它要处理的事件或头部；`ToolCallRecovery` 与 `OpenTurnTracker` 是带可变状态的类，它们保存的是待处理工具请求与开放轮次游标，而不是事件。本包在运行时和类型位置上都不导入 Session 存储，因此使用这些定义的消费方不会加载存储的实现。
 
 每个完成结算的模型尝试都会提交一个事件：`assistant/message` 携带组装后的模型可见 message 及其紧凑带时间 stream，`assistant/attempt` 则保留失败、重试、取消或 stream error attempt，且不添加模型历史。如果进程在 settlement 前硬中断，则不会留下持久 attempt stream。
 

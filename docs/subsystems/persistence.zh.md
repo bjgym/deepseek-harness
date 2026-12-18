@@ -105,7 +105,7 @@ interface SessionHandle extends AsyncDisposable {
 
 ## 有界历史窗口
 
-`ctx.sessionPersistence.openReadWindow(id, options?)` 是用于有界历史读取的可选能力。它返回固定在单个已存 header、继承 cut 与已存 `eventCount` 上的窗口；后端不能以这种方式服务该 Session 时返回 `undefined`。`read(offset, length)` 只物化请求范围，且绝不会观察到后续追加。窗口本身不验证其完整前缀：需要跨事件证明的调用方可以通过 surface validator（例如 `SessionQuery.validateStoredHistorySurface`）重放该固定前缀，或使用完整 observation。存在活跃写入者时，固定的事件计数是打开时已存储的前缀；已接受但尚未存储的事件不包括在内。SQLite provider 服务内联 Session（包括活跃写入者的已提交前缀），并拒绝已归档的 Session。JSONL provider 服务当前格式、未 seeded、Zstandard 编码的日志（包括活跃写入者的已持久化前缀），但不服务撕裂或恢复尾部；其他 JSONL 表示不返回窗口。打开后的表示变化（例如归档）会使后续读取以 `SessionReadWindowUnavailableError` 拒绝。
+`ctx.sessionPersistence.openReadWindow(id, options?)` 是用于有界历史读取的可选能力。它返回固定在单个已存 header、继承 cut 与已存 `eventCount` 上的窗口；后端不能以这种方式服务该 Session 时返回 `undefined`。`read(offset, length)` 只物化请求范围，且绝不会观察到后续追加；可选的 `iterate(options?)` 按序列顺序把完整固定前缀一次流式交付为调用方拥有的分块，JSONL 与 SQLite 窗口实现它以避免重复的随机访问扫描。窗口本身不验证其完整前缀：需要跨事件证明的调用方可以通过 surface validator（例如 `SessionQuery.validateStoredHistorySurface`）重放该固定前缀，或使用完整 observation。存在活跃写入者时，固定的事件计数是打开时已存储的前缀；已接受但尚未存储的事件不包括在内。SQLite provider 服务内联 Session（包括活跃写入者的已提交前缀），并拒绝已归档的 Session。JSONL provider 服务当前格式、未 seeded、Zstandard 编码的日志（包括活跃写入者的已持久化前缀），但不服务撕裂或恢复尾部；其他 JSONL 表示不返回窗口。打开后的表示变化（例如归档）会使后续读取以 `SessionReadWindowUnavailableError` 拒绝。
 
 ```ts type-equiv
 /**
@@ -140,6 +140,21 @@ interface SessionReadWindow extends AsyncDisposable {
    *   can no longer serve the pinned window.
    */
   read(offset?: number, length?: number, options?: SessionHandleReadOptions): Promise<SessionHandleReadResult>
+
+  /**
+   * Iterate the complete pinned prefix once in ascending sequence order.
+   * Optional: backends that can read storage sequentially implement it so a
+   * full-log consumer avoids the random-access frame or index scans of repeated
+   * {@link read} calls. Each event appears exactly once; chunk boundaries are
+   * backend-defined and caller-owned. The iterator holds only the current
+   * backend chunk and does not materialize the complete log.
+   * @param options - optional cancellation observed before backend work and between chunks.
+   * @returns an async iterable of event chunks in ascending sequence order.
+   * @throws {SessionHandleClosedError} after the window has been closed.
+   * @throws {SessionReadWindowUnavailableError} when the stored representation
+   *   can no longer serve the pinned window.
+   */
+  iterate?(options?: SessionHandleReadOptions): AsyncIterable<SessionHandleReadResult>
 
   /**
    * Release the window. Idempotent, asynchronous, and deliberately not cancellable.

@@ -1,17 +1,32 @@
 /** Shared live/prepared observations for Session page and lifecycle consumers. */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
+import {
+  checkSessionLog, OpenTurnTracker, SessionLogOffset, SessionSeq, validateSeedEvent,
+} from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionHeader, SessionId , SessionLogOffset as SessionLogOffsetType , SessionSeqCursor } from '@deepseek-ai/dsh-session'
-import { SESSION_DATA_CORRUPT } from '@deepseek-ai/dsh-session-data'
-import type { ReadonlySessionData } from '@deepseek-ai/dsh-session-data'
+import {
+  buildForkCreation, SESSION_DATA_CORRUPT, SESSION_EVENT_UNAVAILABLE, SESSION_STATE_HISTORY_UNAVAILABLE,
+} from '@deepseek-ai/dsh-session-data'
+import type {
+  ReadonlySessionData, SessionData, SessionDataService, SessionForkOptions, SessionStateEntry, SessionStateKeySelection,
+  SessionStateSnapshot,
+} from '@deepseek-ai/dsh-session-data'
+import { createStoredSurfaceValidator } from '@deepseek-ai/dsh-session-store'
+import { HarnessError } from '@deepseek-ai/dsh-llm'
 import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
 import type {
   SessionPersistenceRevision,
   SessionPersistenceSnapshot,
+  SessionReadWindow,
 } from '@deepseek-ai/dsh-session-persistence'
 import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
 import { SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE, SessionQueryError } from './config.ts'
+
+/** Event bodies read per bounded storage chunk while folding a cold projection baseline. */
+const COLD_PROJECTION_CHUNK_EVENTS = 64
+/** Estimated event-graph bytes a streaming cold observation may retain for fast range reads. */
+const COLD_PROJECTION_RETAIN_LIMIT_BYTES = 26 * 1024 * 1024
 
 /** One exact immutable Session cut retained for the caller's read lifetime. */
 export interface SessionObservation extends Disposable {
@@ -22,18 +37,20 @@ export interface SessionObservation extends Disposable {
   /** Exact fork-inherited event count paired with {@link header}. */
   readonly inheritedEventCount: SessionLogOffsetType
   /**
-   * Cold observations only: how many of {@link events} are stored, before the
+   * Cold observations only: how many stored events precede the
    * interrupted-turn repairs the read appended in memory. A live observation
    * omits it; every live event is stored or drained before a sharing fork.
    */
   readonly persistedEventCount?: SessionLogOffsetType
   /**
-   * Immutable contiguous events at {@link cursor}. An observation materializes
-   * this array on first read (the stored data's cached snapshot for prepared
-   * observations), so a consumer that reads only the header, cursor,
-   * projections, or explicit ranges never copies the log.
-   * @throws `HarnessError` with code `SESSION_EVENT_UNAVAILABLE` for a live
-   *   observation whose event bodies were released.
+   * Immutable contiguous events at {@link cursor} when the observation holds
+   * the complete resident log. A prepared observation folded through a bounded
+   * read window retains events only while its graph stays under a bounded
+   * budget; a live observation whose event bodies were released, or a prepared
+   * observation without that resident copy, throws.
+   * @throws `HarnessError` with code `SESSION_EVENT_UNAVAILABLE` when the
+   *   complete event bodies are not resident. Use {@link data}'s `readEvents()`
+   *   for explicit ranges.
    * @deprecated Existing logic may remain unmigrated for now, but new calls are prohibited.
    * Compute Session-derived data through its owning Projection state or read event payloads explicitly with `readEvents()`.
    * See the [Agent Note](../../../../.agents/notes/implemented/architecture/2026-09-09-deprecate-synchronous-session-event-reads.md).
@@ -77,6 +94,220 @@ interface PreparedEntry {
   readonly data: ReadonlySessionData
   /** Active observation leases; a pinned entry (`refs > 0`) is never evicted. */
   refs: number
+}
+
+/** Thrown when a streaming baseline meets a registered message-projection event and must use the complete read. */
+class ColdStreamNeedsFullRead extends Error {}
+
+/** Deep-freeze one JSON event graph without importing a utility dependency into this query service. */
+function freezeEventGraph<T>(value: T): T {
+  const pending: unknown[] = [value]
+  const seen = new WeakSet<object>()
+  while (pending.length > 0) {
+    const node = pending.pop()
+    if (node === null || typeof node !== 'object' || seen.has(node)) continue
+    seen.add(node)
+    Object.freeze(node)
+    const record = node as Record<string, unknown>
+    for (const key of Object.keys(record)) pending.push(record[key])
+  }
+  return value
+}
+
+/**
+ * Freeze a JSON event graph and conservatively estimate its JavaScript heap
+ * usage in one traversal. The exact string weight is UTF-16 code units; object
+ * and array entries add their reference slots, so a retained subset stays
+ * under the byte cap without serializing the graph.
+ * @param value - one event to freeze and estimate.
+ * @returns approximate retained bytes.
+ */
+function freezeAndEstimateEventBytes(value: unknown): number {
+  const pending: unknown[] = [value]
+  let bytes = 16
+  while (pending.length > 0) {
+    const node = pending.pop()
+    if (node === null) {
+      bytes += 8
+      continue
+    }
+    switch (typeof node) {
+      case 'string':
+        bytes += node.length * 2 + 16
+        break
+      case 'number':
+      case 'bigint':
+      case 'boolean':
+        bytes += 8
+        break
+      case 'object': {
+        if (Array.isArray(node)) {
+          Object.freeze(node)
+          bytes += 32 + node.length * 8
+          for (const child of node) pending.push(child)
+        } else {
+          Object.freeze(node)
+          bytes += 48
+          const record = node as Record<string, unknown>
+          for (const key of Object.keys(record)) {
+            bytes += key.length * 2 + 16
+            pending.push(record[key])
+          }
+        }
+        break
+      }
+      default:
+        break
+    }
+  }
+  return bytes
+}
+
+/**
+ * Read-only cold data backed by a bounded persistence window. The stored
+ * prefix is read through that window on demand; interrupted-turn closers live
+ * beside it, state cells were folded while the observation opened, and a
+ * bounded retained event subset serves repeated range reads when it fits.
+ */
+class ColdStreamSessionData implements ReadonlySessionData {
+  readonly header: SessionHeader
+  readonly inheritedEventCount = SessionLogOffset(0)
+  readonly persistedEventCount: SessionLogOffset
+  private closers: readonly SessionEvent[] = []
+  private retained: SessionEvent[] | undefined = []
+  private retainedBytes = 0
+
+  constructor(
+    header: SessionHeader,
+    persistedEventCount: SessionLogOffset,
+    private readonly service: SessionDataService,
+    private readonly window: SessionReadWindow,
+  ) {
+    this.header = header
+    this.persistedEventCount = persistedEventCount
+  }
+
+  /**
+   * Install the synthetic closer events determined by the streaming scan.
+   * @param closers - deterministic closers appended after the stored prefix.
+   */
+  setClosers(closers: readonly SessionEvent[]): void {
+    this.closers = closers
+    for (const closer of closers) this.retainEvent(closer)
+  }
+
+  /**
+   * Retain one validated event for fast complete-range reads while the graph
+   * remains under the bounded cap; once exceeded, retained events are dropped
+   * and later reads use the storage window.
+   * @param event - validated event in sequence order.
+   */
+  retainEvent(event: SessionEvent): void {
+    if (this.retained === undefined) return
+    if (!this.retainOne(event)) this.retained = undefined
+  }
+
+  get seq(): SessionLogOffset {
+    return SessionLogOffset(this.persistedEventCount + this.closers.length)
+  }
+
+  get isEmpty(): boolean {
+    return this.seq === 0
+  }
+
+  get allEventsResident(): boolean {
+    return false
+  }
+
+  async readEvents(
+    fromSeq: SessionLogOffset = SessionLogOffset(0),
+    toSeqExclusive: SessionLogOffset = this.seq,
+  ): Promise<readonly SessionEvent[]> {
+    const length = this.seq
+    const start = Math.max(0, Math.min(fromSeq, length))
+    const end = Math.max(start, Math.min(toSeqExclusive, length))
+    if (start === end) return Object.freeze([])
+    if (this.retained !== undefined) {
+      return Object.freeze(this.retained.slice(start, end))
+    }
+    const selected: SessionEvent[] = []
+    const storedEnd = Math.min(end, this.persistedEventCount)
+    if (start < storedEnd) {
+      if (this.window.eventCount < this.persistedEventCount) {
+        this.eventUnavailable(SessionSeq(start), 'the stored prefix does not cover the observed cut')
+      }
+      let offset = start
+      while (offset < storedEnd) {
+        const count = Math.min(COLD_PROJECTION_CHUNK_EVENTS, storedEnd - offset)
+        const page = await this.window.read(offset, count)
+        if (page.events.length !== count) {
+          this.eventUnavailable(SessionSeq(offset), 'the stored prefix read returned fewer events than requested')
+        }
+        for (const event of page.events) selected.push(freezeEventGraph(event))
+        offset += count
+      }
+    }
+    const closerStart = Math.max(0, start - this.persistedEventCount)
+    const closerEnd = Math.max(0, end - this.persistedEventCount)
+    for (let index = closerStart; index < closerEnd; index += 1) {
+      const event = this.closers[index]
+      if (event !== undefined) selected.push(freezeEventGraph(event))
+    }
+    return Object.freeze(selected)
+  }
+
+  eventAt(seq: SessionSeq): SessionEvent | undefined {
+    if (seq < 0 || seq >= this.seq) return undefined
+    if (this.retained !== undefined) return this.retained[seq]
+    return this.eventUnavailable(seq)
+  }
+
+  snapshotEvents(
+    fromSeq: SessionLogOffset = SessionLogOffset(0),
+    toSeqExclusive: SessionLogOffset = this.seq,
+  ): readonly SessionEvent[] {
+    const length = this.seq
+    const start = Math.max(0, Math.min(fromSeq, length))
+    const end = Math.max(start, Math.min(toSeqExclusive, length))
+    if (start === end) return Object.freeze([])
+    if (this.retained !== undefined) return Object.freeze(this.retained.slice(start, end))
+    return this.eventUnavailable(SessionSeq(start), 'this cold observation holds projection state and stored ranges, not synchronous event bodies')
+  }
+
+  getState(key: string): SessionStateEntry<unknown> | undefined {
+    return this.service.getState(this, key)
+  }
+
+  getStates(keys?: SessionStateKeySelection): SessionStateSnapshot {
+    return this.service.getStates(this, keys)
+  }
+
+  async fork(childId: SessionId, options: SessionForkOptions): Promise<SessionData> {
+    const events = await this.readEvents(SessionLogOffset(0), SessionLogOffset(options.at + 1))
+    const { header, options: creation } = buildForkCreation(this, childId, options, events)
+    return await this.service.create(header, creation)
+  }
+
+  private eventUnavailable(seq: SessionSeq, detail = 'the event body is not resident in this cold observation'): never {
+    throw new HarnessError(
+      `session "${this.header.id}" event ${seq} is unavailable: ${detail}`,
+      SESSION_EVENT_UNAVAILABLE,
+    )
+  }
+
+  /**
+   * Append one frozen event when its estimated graph fits the retention cap.
+   * @param event - validated event to retain.
+   * @returns false when the cap would be exceeded and retention must stop.
+   */
+  private retainOne(event: SessionEvent): boolean {
+    if (this.retained === undefined) return false
+    const estimate = freezeAndEstimateEventBytes(event)
+    if (this.retainedBytes + estimate > COLD_PROJECTION_RETAIN_LIMIT_BYTES) return false
+    this.retainedBytes += estimate
+    this.retained.push(event)
+    return true
+  }
 }
 
 /**
@@ -128,10 +359,28 @@ export class SessionObservationReader {
         return this.live(attachedDuringStat, projectionMode)
       }
       let entry = this.cachedEntry(persistence.identity, sessionId, snapshot.revision)
+      if (entry !== undefined && projectionMode === 'none' && entry.data.allEventsResident === false) {
+        // A projection-only cold entry carries no resident log; an explicit
+        // full-log read must not inherit that representation.
+        entry = undefined
+      }
+      if (
+        entry !== undefined
+        && projectionMode !== 'none'
+        && entry.data.allEventsResident === false
+        && this.missingStreamedState(entry.data)
+      ) {
+        // A state registered after this streaming entry was folded has no cell
+        // and cannot fall back to a resident log; restream every live state.
+        this.cache.delete(sessionId)
+        entry = undefined
+      }
       if (entry === undefined) {
         let data: ReadonlySessionData
         try {
-          data = await this.loadSource(sessionId, signal)
+          data = projectionMode === 'all'
+            ? await this.loadStreamingSource(sessionId, signal) ?? await this.loadSource(sessionId, signal)
+            : await this.loadSource(sessionId, signal)
         } catch (error: unknown) {
           if (!hasCode(error, SESSION_DATA_CORRUPT)) throw error
           // A live owner that attached meanwhile is the fresher source, so
@@ -213,6 +462,130 @@ export class SessionObservationReader {
     } catch (error: unknown) {
       throwIfObservationAborted(signal)
       throw hasCode(error, SESSION_DATA_CORRUPT) ? error : mapPersistenceFailure(sessionId, error)
+    }
+  }
+
+  /**
+   * Try a bounded cold projection observation: fold every live state and fold
+   * the surface while streaming through a stored read window, retaining only
+   * state cells, closers, and the data view. Message-projection events, seeded
+   * logs, historical formats, and backends without a read window use the
+   * complete read instead.
+   * @param sessionId - stored Session identity.
+   * @param signal - optional cancellation.
+   * @returns data with folded state cells, or `undefined` when the complete read is required.
+   */
+  private async loadStreamingSource(
+    sessionId: SessionId,
+    signal: AbortSignal | undefined,
+  ): Promise<ReadonlySessionData | undefined> {
+    const persistence = this.ctx.get('sessionPersistence')
+    const service = this.ctx.get('sessionData')
+    if (persistence === undefined || service === undefined) return undefined
+    let window: SessionReadWindow | undefined
+    try {
+      window = await persistence.openReadWindow(sessionId, signal === undefined ? undefined : { signal })
+    } catch (error: unknown) {
+      throwIfObservationAborted(signal)
+      throw mapPersistenceFailure(sessionId, error)
+    }
+    if (window === undefined) return undefined
+    let retainedWindow = false
+    try {
+      if (window.header.id !== sessionId) {
+        throw new SessionQueryError(
+          `session persistence returned "${window.header.id}" for "${sessionId}"`,
+          'SESSION_QUERY_SOURCE_CONFLICT',
+        )
+      }
+      if (window.header.isSeeded || window.inheritedEventCount !== 0) {
+        return undefined
+      }
+      let header: SessionHeader
+      try {
+        header = checkSessionLog(sessionId, window.header, [], SessionLogOffset(0), 'detached').header
+      } catch (error: unknown) {
+        throw new HarnessError(
+          `stored session "${sessionId}" is corrupt: ${errorMessage(error)}`,
+          SESSION_DATA_CORRUPT,
+          { cause: error },
+        )
+      }
+      const data = new ColdStreamSessionData(header, window.eventCount, service, window)
+      const messageProjections = this.ctx.sessions.messageProjections
+      const projectionTypes = new Set(messageProjections.map(projection => projection.type))
+      const validator = createStoredSurfaceValidator(messageProjections, { compactSurfaceBodies: true })
+      const tracker = new OpenTurnTracker({ kind: 'interrupted' })
+      const chunks = (async function* (): AsyncGenerator<readonly SessionEvent[]> {
+        let expected = 0
+        const accept = (events: readonly SessionEvent[]): SessionEvent[] => {
+          const validated: SessionEvent[] = []
+          for (const event of events) {
+            if (projectionTypes.has(event.type)) throw new ColdStreamNeedsFullRead()
+            const checked = validateSeedEvent(event, expected, 'detached')
+            validator.validate(checked)
+            tracker.observe(checked)
+            data.retainEvent(checked)
+            validated.push(checked)
+            expected += 1
+          }
+          return validated
+        }
+        if (window.iterate !== undefined) {
+          for await (const page of window.iterate(signal === undefined ? undefined : { signal })) {
+            const validated = accept(page.events)
+            if (validated.length > 0) yield validated
+          }
+        } else {
+          for (let offset = 0; offset < window.eventCount; offset += COLD_PROJECTION_CHUNK_EVENTS) {
+            signal?.throwIfAborted()
+            const length = Math.min(COLD_PROJECTION_CHUNK_EVENTS, window.eventCount - offset)
+            const page = await window.read(offset, length, signal === undefined ? undefined : { signal })
+            if (page.events.length !== length) {
+              throw new Error(
+                `stored session "${sessionId}" returned ${String(page.events.length)} events at seq ${String(offset)} where ${String(length)} were required`,
+              )
+            }
+            const validated = accept(page.events)
+            if (validated.length > 0) yield validated
+          }
+        }
+        if (expected !== window.eventCount) {
+          throw new Error(
+            `stored session "${sessionId}" streamed ${String(expected)} events where ${String(window.eventCount)} were required`,
+          )
+        }
+        const closers = tracker.closers()
+        const checkedClosers: SessionEvent[] = []
+        for (let index = 0; index < closers.length; index += 1) {
+          const closer = closers[index] as SessionEvent
+          const checked = validateSeedEvent(closer, window.eventCount + index, 'detached')
+          validator.validate(checked)
+          checkedClosers.push(checked)
+        }
+        data.setClosers(checkedClosers)
+        if (checkedClosers.length > 0) yield checkedClosers
+      })()
+      try {
+        await service.foldStatesFromEvents(data, chunks)
+      } catch (error: unknown) {
+        if (error instanceof ColdStreamNeedsFullRead) return undefined
+        throwIfObservationAborted(signal)
+        if (error instanceof SessionQueryError || hasCode(error, SESSION_DATA_CORRUPT)) throw error
+        throw new HarnessError(
+          `stored session "${sessionId}" is corrupt: ${errorMessage(error)}`,
+          SESSION_DATA_CORRUPT,
+          { cause: error },
+        )
+      }
+      retainedWindow = true
+      return data
+    } finally {
+      if (!retainedWindow) {
+        await window.close().catch((_closeError: unknown) => {
+          // The completed baseline or its primary read/validation failure owns the result.
+        })
+      }
     }
   }
 
@@ -360,6 +733,23 @@ export class SessionObservationReader {
 
   private preparedProjections(entry: PreparedEntry): ProjectionSnapshot | undefined {
     return this.ctx.get('sessionProjections')?.getProjections(entry.data)
+  }
+
+  /**
+   * Whether a streaming cold data view lacks a cell for any live state. The
+   * read creates an unavailable cell for a missing state; that cell is
+   * discarded with the entry before the restreamed replacement installs one.
+   * @param data - streaming cold data from the observation cache.
+   * @returns true when at least one live state reports unavailable history.
+   */
+  private missingStreamedState(data: ReadonlySessionData): boolean {
+    const states = data.getStates()
+    if (states.error === undefined) return false
+    for (const key of Object.keys(states.meta)) {
+      if (!states.meta[key]?.error) continue
+      if (hasCode(data.getState(key)?.error, SESSION_STATE_HISTORY_UNAVAILABLE)) return true
+    }
+    return false
   }
 }
 

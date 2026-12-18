@@ -45,7 +45,7 @@ import type { ReadonlySessionData, SessionData, SessionStateDefinition } from '@
 
 ### 注册并读取状态
 
-`SessionStateDefinition` 由一个 key、空日志的状态与一个纯转移函数组成。`ctx.sessionData.register(registration)` 把它安装到调用方上下文的 fiber 上，返回该注册的 effect disposer，它同时可 await 得到 `SessionStateHandle`（`stateOf(subject)`、`readerFor(subject)`、`dispose()`）；`SessionStateRegistration` 可以附带 `stateVersion` 与 `stateSchema`，即投影缓存存储、读打开时恢复的持久形态；两者必须同时给出，且 `stateVersion` 须为非负整数，否则 `register` 同步抛错。服务持有 State Map：每个已注册 key 在每个数据视图上一个 cell，由前置的 `session/event` 监听与读取推进。`data.getState(key)` 返回日志末尾处的 `{ value, meta, error? }`；`getStates(keys?)` 把多个 key 作为一份带 `asOfSeq` 的 `SessionStateSnapshot` 读出。`meta` 携带 `seq`、`stateVersion`、`registered` 与 `error`：转移函数抛错时，该 key 在这份数据上停在已接受的前缀，把抛出的值报告为 `error`，不再折叠，其它 key 照常推进。需要已释放事件体的缺失或落后 cell 会报告 `SESSION_STATE_HISTORY_UNAVAILABLE`，不会只把常驻前缀当作完整日志折叠。共享同一 key 的注册方共享第一个定义；最后一次释放后，该代的 cell 仍以 `registered: false` 可读，直到该 key 再次从 `init` 注册。
+`SessionStateDefinition` 由一个 key、空日志的状态与一个纯转移函数组成。`ctx.sessionData.register(registration)` 把它安装到调用方上下文的 fiber 上，返回该注册的 effect disposer，它同时可 await 得到 `SessionStateHandle`（`stateOf(subject)`、`readerFor(subject)`、`dispose()`）；`SessionStateRegistration` 可以附带 `stateVersion` 与 `stateSchema`，即投影缓存存储、读打开时恢复的持久形态；两者必须同时给出，且 `stateVersion` 须为非负整数，否则 `register` 同步抛错。服务持有 State Map：每个已注册 key 在每个数据视图上一个 cell，由前置的 `session/event` 监听与读取推进。`data.getState(key)` 返回日志末尾处的 `{ value, meta, error? }`；`getStates(keys?)` 把多个 key 作为一份带 `asOfSeq` 的 `SessionStateSnapshot` 读出。`meta` 携带 `seq`、`stateVersion`、`registered` 与 `error`：转移函数抛错时，该 key 在这份数据上停在已接受的前缀，把抛出的值报告为 `error`，不再折叠，其它 key 照常推进。需要已释放事件体的缺失或落后 cell 会报告 `SESSION_STATE_HISTORY_UNAVAILABLE`，不会只把常驻前缀当作完整日志折叠。`foldStatesFromEvents(data, events)` 在一次完整的分块事件流上为每个活跃状态安装 cell，不再要求常驻日志；冷观察通过有限存储读取折叠投影时使用它。共享同一 key 的注册方共享第一个定义；最后一次释放后，该代的 cell 仍以 `registered: false` 可读，直到该 key 再次从 `init` 注册。
 
 ```ts
 import type { Context } from '@deepseek-ai/cordis'
@@ -96,7 +96,7 @@ const entry = session.readonlyView().getState('turnCount')
 
 | 文件 | 职责 |
 |---|---|
-| [`src/data.ts`](src/data.ts) | 数据接口、State Map 类型、带 `register`/`getState`/`getStates` 的 `SessionDataService`、`Context.sessionData`、错误码，以及 `buildForkCreation` |
+| [`src/data.ts`](src/data.ts) | 数据接口、State Map 类型、带 `register`/`getState`/`getStates`/`foldStatesFromEvents` 的 `SessionDataService`、`Context.sessionData`、错误码，以及 `buildForkCreation` |
 | [`src/state.ts`](src/state.ts) | `SessionStateRegistry`：注册表、按视图划分的 cell、事件推进、按 key 读取，以及检查点行的解码与恢复 |
 | [`src/data-array.ts`](src/data-array.ts) | `ReadonlyArraySessionData`、`ArraySessionData`、转发的只读视图，以及 `appendInheritedSeedMarker` |
 | [`src/augment.ts`](src/augment.ts) | 为 `SessionStore` 增加 `prepare` 的模块增强 |

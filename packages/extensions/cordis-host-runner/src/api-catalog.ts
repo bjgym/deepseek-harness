@@ -4433,6 +4433,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the states and meta per served key; `asOfSeq` is the log end.',
       },
       {
+        signature: 'async foldStatesFromEvents( data: ReadonlySessionData, events: AsyncIterable<readonly SessionEvent[]>, ): Promise<void>',
+        description: 'Fold every live state over one complete chunked event stream into cells for `data`, without requiring `data` to hold event bodies. Used by a cold observation whose data is backed by a bounded stored read window; later state and projection reads return those cells. Entries that already have a cell for the data view are left untouched.',
+        parameters: [{ name: 'data', description: 'data view whose header, inherited cut, and fatal seq the cells belong to.' }, { name: 'events', description: 'complete event stream from seq 0 through `data.seq - 1` as contiguous chunks.' }],
+        throws: ['`HarnessError` with code `SESSION_STATE_LOG_GAP` when the stream does not match the data\'s log length or sequence.'],
+      },
+      {
         signature: 'getStatesFromCache( _header: SessionHeader, _keys?: SessionStateKeySelection, _options?: { readonly acceptLowerFormatVersion?: boolean }, ): SessionStateSnapshot | undefined',
         description: 'Read the stored states of a Session from the persisted cache: decodes the stored rows for `header`; runs no transition and opens no log. The record of `header.id` is accepted only when its lifecycle identity matches the header, and each row is decoded through the registered `stateVersion` and `stateSchema`. The base implementation serves nothing.',
         parameters: [{ name: '_header', description: 'the Session\'s header, the only identity witness.' }, { name: '_keys', description: 'optional key selection; omitted decodes every registered persisted key.' }, { name: '_options', description: '`acceptLowerFormatVersion: true` also accepts a record written under a lower Session format version than the header\'s; omitted, the record must carry the header\'s.' }],
@@ -10315,7 +10321,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmFailure',
-    declaration: 'export interface LlmFailure {\n    readonly message: string;\n    readonly code: string;\n    readonly status?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly requestId?: ProviderRequestId;\n    readonly offloadImages?: number;\n}',
+    declaration: 'export interface LlmFailure {\n    readonly message: string;\n    readonly code: string;\n    readonly status?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly requestId?: ProviderRequestId;\n    readonly offloadImages?: number;\n    readonly requestBytes?: number;\n    readonly maxRequestBytes?: number;\n}',
   },
   {
     name: 'LlmImageRequestPrice',
@@ -10371,7 +10377,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmResolvedModelInfo',
-    declaration: 'export interface LlmResolvedModelInfo extends LlmModelInfo {\n    context?: LlmModelContext;\n    defaultMaxTokens?: number;\n    reasoning?: LlmModelReasoningInfo;\n    systemPromptUpdate?: SystemPromptUpdate;\n    toolUpdate?: ToolUpdate;\n}',
+    declaration: 'export interface LlmResolvedModelInfo extends LlmModelInfo {\n    context?: LlmModelContext;\n    defaultMaxTokens?: number;\n    maxRequestBytes?: number;\n    reasoning?: LlmModelReasoningInfo;\n    systemPromptUpdate?: SystemPromptUpdate;\n    toolUpdate?: ToolUpdate;\n}',
   },
   {
     name: 'LlmRuntime',
@@ -11047,7 +11053,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PiAiProviderProfile',
-    declaration: 'export interface PiAiProviderProfile {\n    apiKeyEnv?: string;\n    displayName?: string;\n    api?: string;\n    baseURL?: string;\n    models?: PiAiModelProfile[];\n    modelOverrides?: Record<string, PiAiModelOverride>;\n    compat?: PiAiCompatProfile;\n    defaultContextWindow?: number;\n    defaultMaxTokens?: number;\n    defaultInput?: PiAiModality[];\n    headers?: Record<string, string>;\n    reasoning?: ModelThinkingLevel;\n    thinkingBudgets?: ThinkingBudgets;\n    cacheRetention?: CacheRetention;\n    transport?: Transport;\n    timeoutMs?: number;\n    websocketConnectTimeoutMs?: number;\n    streamIdleTimeoutMs?: number;\n    maxRequestImageBytes?: number;\n    maxRequestImages?: number;\n    imageOffloadCountQuantum?: number;\n    requestImageBudgetCount?: number;\n    requestImagePixelBudget?: number;\n    requestImageMaxDimension?: number;\n    requestImageMaxBytes?: number;\n    retryPolicy?: RetryPolicyConfig;\n}',
+    declaration: 'export interface PiAiProviderProfile {\n    apiKeyEnv?: string;\n    displayName?: string;\n    api?: string;\n    baseURL?: string;\n    models?: PiAiModelProfile[];\n    modelOverrides?: Record<string, PiAiModelOverride>;\n    compat?: PiAiCompatProfile;\n    defaultContextWindow?: number;\n    defaultMaxTokens?: number;\n    defaultInput?: PiAiModality[];\n    headers?: Record<string, string>;\n    reasoning?: ModelThinkingLevel;\n    thinkingBudgets?: ThinkingBudgets;\n    cacheRetention?: CacheRetention;\n    transport?: Transport;\n    timeoutMs?: number;\n    websocketConnectTimeoutMs?: number;\n    streamIdleTimeoutMs?: number;\n    maxRequestBytes?: number;\n    maxRequestImageBytes?: number;\n    maxRequestImages?: number;\n    imageOffloadCountQuantum?: number;\n    requestImageBudgetCount?: number;\n    requestImagePixelBudget?: number;\n    requestImageMaxDimension?: number;\n    requestImageMaxBytes?: number;\n    retryPolicy?: RetryPolicyConfig;\n}',
   },
   {
     name: 'PiAiProviderRegistration',
@@ -12411,7 +12417,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionReadWindow',
-    declaration: 'export interface SessionReadWindow extends AsyncDisposable {\n    readonly id: SessionId;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly eventCount: SessionLogOffset;\n    read(offset?: number, length?: number, options?: SessionHandleReadOptions): Promise<SessionHandleReadResult>;\n    close(): Promise<void>;\n}',
+    declaration: 'export interface SessionReadWindow extends AsyncDisposable {\n    readonly id: SessionId;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly eventCount: SessionLogOffset;\n    read(offset?: number, length?: number, options?: SessionHandleReadOptions): Promise<SessionHandleReadResult>;\n    iterate?(options?: SessionHandleReadOptions): AsyncIterable<SessionHandleReadResult>;\n    close(): Promise<void>;\n}',
   },
   {
     name: 'SessionRecord',

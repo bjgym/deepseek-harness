@@ -541,6 +541,24 @@ export abstract class SessionDataService extends Service {
   }
 
   /**
+   * Fold every live state over one complete chunked event stream into cells
+   * for `data`, without requiring `data` to hold event bodies. Used by a cold
+   * observation whose data is backed by a bounded stored read window; later
+   * state and projection reads return those cells. Entries that already have a
+   * cell for the data view are left untouched.
+   * @param data - data view whose header, inherited cut, and fatal seq the cells belong to.
+   * @param events - complete event stream from seq 0 through `data.seq - 1` as contiguous chunks.
+   * @throws `HarnessError` with code `SESSION_STATE_LOG_GAP` when the stream does not match the data's log length or sequence.
+   */
+  async foldStatesFromEvents(
+    data: ReadonlySessionData,
+    events: AsyncIterable<readonly SessionEvent[]>,
+  ): Promise<void> {
+    this.assertLive(data.header.id)
+    await this.states.foldLiveStatesFromEvents(viewOf(data), events)
+  }
+
+  /**
    * Read the stored states of a Session from the persisted cache: decodes the
    * stored rows for `header`; runs no transition and opens no log. The record
    * of `header.id` is accepted only when its lifecycle identity matches the

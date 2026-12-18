@@ -11,9 +11,10 @@ import {
   SessionReadWindowUnavailableError,
   validateStoredEvents,
   type SessionHandleReadOptions,
+  type SessionHandleReadResult,
   type SessionReadWindow,
 } from '@deepseek-ai/dsh-session-persistence'
-import { decompressZstdFrame, scanZstdFramesFromFile, type ZstdFrameRange } from './zstd.ts'
+import { createZstdFrameDecoder, decompressZstdFrame, scanZstdFramesFromFile, type ZstdFrameRange } from './zstd.ts'
 
 interface FrameMetadata {
   readonly firstSeq: number
@@ -126,21 +127,56 @@ async function readFramePlaintext(
   size: number,
   signal: AbortSignal | undefined,
 ): Promise<Buffer> {
-  const length = frame.end - frame.start
-  if (length <= 0 || frame.start < 0 || frame.end > size) {
+  const compressed = await readFrameBytes(handle, frame, id, size, signal)
+  return await decompressFrame(compressed, frame, id, path, signal)
+}
+
+/** Read one pinned compressed frame's bytes. */
+async function readFrameBytes(
+  handle: FileHandle,
+  frame: ZstdFrameRange,
+  id: SessionId,
+  size: number,
+  signal: AbortSignal | undefined,
+): Promise<Buffer> {
+  return await readRangeBytes(handle, frame.start, frame.end, id, size, signal)
+}
+
+/** Read one pinned compressed byte range through the artifact handle. */
+async function readRangeBytes(
+  handle: FileHandle,
+  start: number,
+  end: number,
+  id: SessionId,
+  size: number,
+  signal: AbortSignal | undefined,
+): Promise<Buffer> {
+  const length = end - start
+  if (length <= 0 || start < 0 || end > size) {
     throw new SessionReadWindowUnavailableError(id, 'a pinned event frame lies outside the stored artifact')
   }
   const compressed = Buffer.alloc(length)
   let filled = 0
   while (filled < length) {
     signal?.throwIfAborted()
-    const { bytesRead } = await handle.read(compressed, filled, length - filled, frame.start + filled)
+    const { bytesRead } = await handle.read(compressed, filled, length - filled, start + filled)
     signal?.throwIfAborted()
     if (bytesRead === 0) {
       throw new SessionReadWindowUnavailableError(id, 'the stored artifact shrank below a pinned event frame')
     }
     filled += bytesRead
   }
+  return compressed
+}
+
+/** Decompress one compressed pinned frame under the backend's corruption classification. */
+async function decompressFrame(
+  compressed: Buffer,
+  frame: ZstdFrameRange,
+  id: SessionId,
+  path: string,
+  signal: AbortSignal | undefined,
+): Promise<Buffer> {
   try {
     return await decompressZstdFrame(compressed)
   } catch (error: unknown) {
@@ -324,6 +360,105 @@ class ZstdJsonlReadWindow implements SessionReadWindow {
       }
       const validated = validateStoredEvents(this.header, events, { kind: 'jsonl', path: this.path })
       return { eventState: 'detached', events: validated }
+    } finally {
+      await handle.close()
+    }
+  }
+
+  /**
+   * Decode each pinned event frame once, in file order, and yield its events.
+   * Unlike repeated {@link read} calls from seq 0, this needs no backward
+   * metadata scan and does not decompress frames twice. Frames are accumulated
+   * to a small event batch before yielding; one frame's plaintext still bounds
+   * the transient representation.
+   * @param options - optional cancellation.
+   * @returns caller-owned event chunks covering the pinned prefix.
+   */
+  async *iterate(options?: SessionHandleReadOptions): AsyncIterable<SessionHandleReadResult> {
+    if (this.closed) throw new SessionHandleClosedError(this.id, 'read')
+    options?.signal?.throwIfAborted()
+    const handle = await open(this.path, 'r')
+    try {
+      let expected = 0
+      let buffered: SessionEvent[] = []
+      let batchStart = 0
+      while (batchStart < this.eventFrames.length) {
+        const batchFirst = this.eventFrames[batchStart] as ZstdFrameRange
+        let batchEnd = batchStart + 1
+        while (batchEnd < this.eventFrames.length) {
+          const candidate = this.eventFrames[batchEnd] as ZstdFrameRange
+          if (candidate.end - batchFirst.start > 256 * 1024) break
+          batchEnd += 1
+        }
+        const batchLast = this.eventFrames[batchEnd - 1] as ZstdFrameRange
+        const compressed = await readRangeBytes(handle, batchFirst.start, batchLast.end, this.id, this.size, options?.signal)
+        const batchFrames = this.eventFrames.slice(batchStart, batchEnd).map(frame => ({
+          start: frame.start - batchFirst.start,
+          end: frame.end - batchFirst.start,
+        }))
+        const batchFrameList = this.eventFrames.slice(batchStart, batchEnd)
+        const decoder = createZstdFrameDecoder()
+        let frameIndex = 0
+        try {
+          const frames = decoder.decode(compressed, batchFrames)
+          for (;;) {
+            let next: IteratorResult<Buffer, void>
+            try {
+              next = frames.next()
+            } catch (error: unknown) {
+              throw corrupt(this.id, this.path, 'bounded event-frame batch failed decompression', error)
+            }
+            if (next.done === true) break
+            const frame = batchFrameList[frameIndex] as ZstdFrameRange
+            frameIndex += 1
+            options?.signal?.throwIfAborted()
+            let frameEventCount = 0
+            for (const row of frameRows(next.value, this.id, this.path, frame)) {
+              options?.signal?.throwIfAborted()
+              const event = decodeStoredEventRow(row.line, this.id, this.path, frame, row.index)
+              if (event.seq !== expected) {
+                throw corrupt(
+                  this.id,
+                  this.path,
+                  `event frame ${frame.start}-${frame.end} has sequence ${String(event.seq)} where ${String(expected)} was expected`,
+                )
+              }
+              expected += 1
+              frameEventCount += 1
+              buffered.push(event)
+              if (buffered.length >= 64) {
+                const validated = validateStoredEvents(this.header, buffered, { kind: 'jsonl', path: this.path })
+                yield { eventState: 'detached', events: validated }
+                buffered = []
+              }
+            }
+            if (frameEventCount === 0) {
+              throw corrupt(this.id, this.path, `event frame ${frame.start}-${frame.end} contains no events`)
+            }
+          }
+          if (frameIndex !== batchFrameList.length) {
+            throw corrupt(
+              this.id,
+              this.path,
+              `bounded event-frame batch decoded ${String(frameIndex)} frames where ${String(batchFrameList.length)} were required`,
+            )
+          }
+        } finally {
+          decoder.close()
+        }
+        batchStart = batchEnd
+      }
+      if (expected !== this.eventCount) {
+        throw corrupt(
+          this.id,
+          this.path,
+          `pinned window has ${String(this.eventCount)} events but decoded ${String(expected)}`,
+        )
+      }
+      if (buffered.length > 0) {
+        const validated = validateStoredEvents(this.header, buffered, { kind: 'jsonl', path: this.path })
+        yield { eventState: 'detached', events: validated }
+      }
     } finally {
       await handle.close()
     }

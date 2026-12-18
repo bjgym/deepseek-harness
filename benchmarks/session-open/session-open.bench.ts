@@ -49,11 +49,13 @@ const WORKER_TIMEOUT_MS = 60_000
 /** Old-space pressure check, kept independent from normal-heap timing samples. */
 const CONSTRAINED_HEAP_MB = 128
 /**
- * Cold Web-style open still materializes the complete stored log before activation.
- * Its gate allows the old space a large fixture needs; the 128 MB walking gate proves
- * that the same history fits once pages are read through stored windows.
+ * A cold Agent activation retains the complete writable Session log and its model
+ * context; the streaming projection baseline removes the duplicate observation copy.
+ * 192 MB is the smallest measured old-space limit that fits activation.
  */
-const COLD_OPEN_HEAP_MB = 256
+const COLD_OPEN_HEAP_MB = 192
+/** Retained old-space ceiling for a cold projection opening and its first history. */
+const FIRST_HISTORY_RETAINED_HEAP_LIMIT_MB = 16
 /** Retained old-space growth allowed while the historical log grows fourfold. */
 const RETAINED_HEAP_GROWTH_LIMIT_MB = 8
 /** Minimum retained-heap saving required when the large history's surface release is skipped. */
@@ -65,6 +67,16 @@ const LARGE_EVENT_CASE: BenchmarkCase = {
   id: 'session-open/large-event/first-history-encoded',
   measures: 'Host delivery and JSON encoding of the first history snapshot for a Session with large embedded event payloads under a 128 MB old-space limit.',
   affects: 'Opening a Session with large tool or message output in the Web client.',
+}
+const FIRST_HISTORY_CASE: BenchmarkCase = {
+  id: 'session-open/large-event/first-history-constrained',
+  measures: 'Host delivery of the first history for 25- and 100-turn Sessions with large embedded event payloads under a 128 MB old-space limit; retained heap must stay flat while history grows.',
+  affects: 'Opening a long Session with large tool or message output in the Web client.',
+}
+const FIRST_HISTORY_ENCODED_CASE: BenchmarkCase = {
+  id: 'session-open/large-event/first-history-encoded-constrained',
+  measures: 'Host delivery and JSON encoding of the first history for 25- and 100-turn Sessions with large embedded event payloads under a 128 MB old-space limit; retained heap must stay flat while history grows.',
+  affects: 'Opening and encoding a long Session with large tool or message output in the Web client.',
 }
 const HISTORY_PAGES_CASE: BenchmarkCase = {
   id: 'session-open/large-event/all-history-pages',
@@ -78,13 +90,18 @@ const HISTORY_RELEASE_CASE: BenchmarkCase = {
 }
 const COLD_OPEN_CASE: BenchmarkCase = {
   id: 'session-open/large-event/cold-open-activation',
-  measures: 'Opening and activating the 100-turn large-event Session through SessionQuery observation plus Agent resume while the observation stays leased, under a 256 MB old-space limit.',
+  measures: 'Opening and activating the 100-turn large-event Session through Agent resume, with and without a leased streaming SessionQuery projection observation, under a 192 MB old-space limit.',
   affects: 'Opening a long stored Session from the Session list in the Web client.',
 }
 const COMPACTED_PAGES_CASE: BenchmarkCase = {
   id: 'session-open/large-event/compacted-all-history-pages',
   measures: 'Walking every history page of the 100-turn large-event Session after a committed surface replacement and retired-body release, under a 128 MB old-space limit.',
   affects: 'Scrolling back through the history of a long compacted Session in the Web client.',
+}
+const COMPACTED_FIRST_HISTORY_CASE: BenchmarkCase = {
+  id: 'session-open/large-event/compacted-first-history',
+  measures: 'Delivering the first history of the 100-turn large-event Session after a committed surface replacement and retired-body release, under a 128 MB old-space limit.',
+  affects: 'Opening a long compacted Session in the Web client.',
 }
 
 const SOURCE_GENERATION_BY_ACCESS = {
@@ -828,26 +845,75 @@ describe('large-history memory gates', () => {
     expect(fatal.length).toBeGreaterThan(0)
   })
 
+  it('delivers the first history of a large Session under the constrained heap', async () => {
+    if (smallSource === undefined || largeSource === undefined) throw new Error('large-event current-format Session sources are not prepared')
+    const reports = new Map<string, SessionOpenWorkerReport>()
+    for (const [label, source, scenario] of [
+      ['small', smallSource, 'first-history'],
+      ['large', largeSource, 'first-history'],
+      ['small-encoded', smallSource, 'first-history-encoded'],
+      ['large-encoded', largeSource, 'first-history-encoded'],
+    ] as const) {
+      const report = requireReport(
+        await runWorker(await copyCurrent(source), scenario, CONSTRAINED_HEAP_MB, 120_000),
+        scenario,
+        CONSTRAINED_HEAP_MB,
+      )
+      console.log(JSON.stringify({
+        benchmark: `session-open/large-event/${scenario}`,
+        label,
+        workload: {
+          ...(source === smallSource ? LARGE_EVENT_SHAPE : HISTORY_PAGES_SHAPE),
+          events: source.facts.events,
+          logicalBytes: source.facts.logicalBytes,
+          compressedBytes: source.facts.compressedBytes,
+        },
+        heapLimitMb: CONSTRAINED_HEAP_MB,
+        report,
+      }))
+      reports.set(label, report)
+      expect(report.events).toBeGreaterThan(0)
+    }
+    const small = reports.get('small')
+    const large = reports.get('large')
+    const smallEncoded = reports.get('small-encoded')
+    const largeEncoded = reports.get('large-encoded')
+    if (small === undefined || large === undefined || smallEncoded === undefined || largeEncoded === undefined) {
+      throw new Error('first-history memory runs did not all report')
+    }
+    expect(large.retained.heapUsedMb - small.retained.heapUsedMb)
+      .toBeLessThanOrEqual(RETAINED_HEAP_GROWTH_LIMIT_MB)
+    expect(largeEncoded.retained.heapUsedMb - smallEncoded.retained.heapUsedMb)
+      .toBeLessThanOrEqual(RETAINED_HEAP_GROWTH_LIMIT_MB)
+    for (const report of [small, large, smallEncoded, largeEncoded]) {
+      expect(report.retained.heapUsedMb).toBeLessThanOrEqual(FIRST_HISTORY_RETAINED_HEAP_LIMIT_MB)
+    }
+    recordPeakMemory(FIRST_HISTORY_CASE, { peakRssMb: large.afterGc.peakRssMb })
+    recordPeakMemory(FIRST_HISTORY_ENCODED_CASE, { peakRssMb: largeEncoded.afterGc.peakRssMb })
+  })
+
   it('cold-opens and activates the large Session under the calibrated heap limit', async () => {
     if (largeSource === undefined) throw new Error('large-event current-format Session source is not prepared')
-    const report = requireReport(
-      await runWorker(await copyCurrent(largeSource), 'agent-resume-observed', COLD_OPEN_HEAP_MB, 120_000),
-      'agent-resume-observed',
-      COLD_OPEN_HEAP_MB,
-    )
-    console.log(JSON.stringify({
-      benchmark: COLD_OPEN_CASE.id,
-      workload: {
-        ...HISTORY_PAGES_SHAPE,
-        events: largeSource.facts.events,
-        logicalBytes: largeSource.facts.logicalBytes,
-        compressedBytes: largeSource.facts.compressedBytes,
-      },
-      heapLimitMb: COLD_OPEN_HEAP_MB,
-      report,
-    }))
-    recordPeakMemory(COLD_OPEN_CASE, { peakRssMb: report.afterGc.peakRssMb })
-    expect(report.events).toBeGreaterThan(0)
+    for (const scenario of ['agent-resume', 'agent-resume-observed'] as const) {
+      const report = requireReport(
+        await runWorker(await copyCurrent(largeSource), scenario, COLD_OPEN_HEAP_MB, 120_000),
+        scenario,
+        COLD_OPEN_HEAP_MB,
+      )
+      console.log(JSON.stringify({
+        benchmark: `${COLD_OPEN_CASE.id}/${scenario}`,
+        workload: {
+          ...HISTORY_PAGES_SHAPE,
+          events: largeSource.facts.events,
+          logicalBytes: largeSource.facts.logicalBytes,
+          compressedBytes: largeSource.facts.compressedBytes,
+        },
+        heapLimitMb: COLD_OPEN_HEAP_MB,
+        report,
+      }))
+      if (scenario === 'agent-resume-observed') recordPeakMemory(COLD_OPEN_CASE, { peakRssMb: report.afterGc.peakRssMb })
+      expect(report.events).toBeGreaterThan(0)
+    }
   })
 
   it('walks every history page of a compacted large Session under the constrained heap', async () => {
@@ -875,5 +941,34 @@ describe('large-history memory gates', () => {
     recordPeakMemory(COMPACTED_PAGES_CASE, { peakRssMb: report.afterGc.peakRssMb })
     expect(report.pages).toBeGreaterThan(1)
     expect(report.records).toBe(compacted.events)
+  })
+
+  it('delivers the first history of a compacted large Session under the constrained heap', async () => {
+    if (largeSource === undefined) throw new Error('large-event current-format Session source is not prepared')
+    const root = await copyCurrent(largeSource)
+    const compacted = requireReport(await runWorker(root, 'surface-release', undefined, 120_000), 'surface-release')
+    if (!compacted.released) throw new Error('compacted first-history source was not released')
+    for (const scenario of ['first-history', 'first-history-encoded'] as const) {
+      const report = requireReport(
+        await runWorker(root, scenario, CONSTRAINED_HEAP_MB, 180_000),
+        scenario,
+        CONSTRAINED_HEAP_MB,
+      )
+      console.log(JSON.stringify({
+        benchmark: `session-open/large-event/${scenario}-compacted`,
+        workload: {
+          ...HISTORY_PAGES_SHAPE,
+          events: largeSource.facts.events,
+          logicalBytes: largeSource.facts.logicalBytes,
+          compressedBytes: largeSource.facts.compressedBytes,
+        },
+        heapLimitMb: CONSTRAINED_HEAP_MB,
+        replacementEvents: compacted.events,
+        report,
+      }))
+      expect(report.events).toBeGreaterThan(0)
+      expect(report.retained.heapUsedMb).toBeLessThanOrEqual(FIRST_HISTORY_RETAINED_HEAP_LIMIT_MB)
+      if (scenario === 'first-history') recordPeakMemory(COMPACTED_FIRST_HISTORY_CASE, { peakRssMb: report.afterGc.peakRssMb })
+    }
   })
 })

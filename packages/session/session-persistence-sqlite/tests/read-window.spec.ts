@@ -55,6 +55,29 @@ describe('SQLite bounded Session read windows', () => {
     expect(await jsonl.persistence.openReadWindow(jsonlHeader.id)).toBeUndefined()
   })
 
+  it('iterates the complete pinned prefix in order', async () => {
+    const fixture = await persistenceFixture()
+    const { persistence } = await fixture.mount('sqlite')
+    const header = meta('window-iterate', '/workspace')
+    const events = oneTurnLog()
+    const writer = await persistence.create(header)
+    await writer.append(events)
+    await writer.flush()
+    await writer.close()
+
+    const window = await persistence.openReadWindow(header.id)
+    if (window === undefined) throw new Error('expected a bounded read window')
+    if (window.iterate === undefined) throw new Error('expected the SQLite window to iterate')
+    const seen: SessionEvent[] = []
+    for await (const page of window.iterate()) {
+      expect(page.eventState).toBe('detached')
+      expect(page.events.length).toBeGreaterThan(0)
+      for (const event of page.events) seen.push(event)
+    }
+    expect(seen).toEqual(events)
+    await window.close()
+  })
+
   it('excludes live events a writer still buffers from its committed window', async () => {
     const fixture = await persistenceFixture()
     const { persistence } = await fixture.mount('sqlite')

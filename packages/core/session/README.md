@@ -39,7 +39,7 @@ The package has two entries. Host code imports the root. Client code imports `/t
 
 | Entry | Exports | Importers |
 |---|---|---|
-| `@deepseek-ai/dsh-session` | Everything `/types` exports; `interface Session`, `interface SessionStore`, and `interface StoredSurfaceValidator`; the declarations of `Context.sessions`, the four `session/*` events, and the Typert `session` lookup; `adoptSessionEvent`, `snapshotSessionEvent`, `checkSessionLog`, `buildSessionHeader`, and `needsInheritedSeedMarker`; `buildForkSeed` and `SessionForkError`; `interruptedTurnClosers`, `ToolCallRecovery`, `TOOL_NOT_STARTED`, and `TOOL_OUTCOME_UNKNOWN`; `encodeSeqRanges` and `decodeSeqRanges`; `KNOWN_SESSION_EVENT_TYPES` and `MESSAGE_PROJECTION_EVENT_TYPES` | Host code |
+| `@deepseek-ai/dsh-session` | Everything `/types` exports; `interface Session`, `interface SessionStore`, and `interface StoredSurfaceValidator`; the declarations of `Context.sessions`, the four `session/*` events, and the Typert `session` lookup; `adoptSessionEvent`, `snapshotSessionEvent`, `checkSessionLog`, `validateSeedEvent`, `buildSessionHeader`, and `needsInheritedSeedMarker`; `buildForkSeed` and `SessionForkError`; `interruptedTurnClosers`, `OpenTurnTracker`, `ToolCallRecovery`, `TOOL_NOT_STARTED`, and `TOOL_OUTCOME_UNKNOWN`; `encodeSeqRanges` and `decodeSeqRanges`; `KNOWN_SESSION_EVENT_TYPES` and `MESSAGE_PROJECTION_EVENT_TYPES` | Host code |
 | `@deepseek-ai/dsh-session/types` | The event, header, and surface types; `SESSION_FORMAT_VERSION`; the constructors `SessionId`, `SessionSeq`, and `SessionLogOffset`; the four type guards; `deriveEventMessage`; `validateSessionEventData`, `validateSurfaceMetadata`, and `assertSourceEventReferences` | Client code; Host files that need only these exports |
 
 The root entry declares `Context.sessions` with the Host type, and the Client declares the same property with its own type in [session-controller](../../api/session-controller/src/client/index.ts). TypeScript rejects two declarations of one property with different types in one program, so Client code never imports the root. `/types` also loads no `node:` module, while the root imports `node:path` for header validation.
@@ -116,6 +116,7 @@ Each validator checks the value it receives against the format and throws on the
 | `adoptSessionEvent(event)` | What `validateSessionEventData` and `validateSurfaceMetadata` check, and the message of a message event; it deeply freezes that message in place and returns the same object |
 | `snapshotSessionEvent(event)` | The same as `adoptSessionEvent`, on a `structuredClone` copy of the event |
 | `checkSessionLog(id, header, seed, inheritedEventCount, mode)` | One header, its seed events, and the inherited cut; returns the `CheckSessionLogResult` that the array-backed Session data takes ownership of |
+| `validateSeedEvent(event, index, mode)` | One seed event's lossless JSON form, envelope, and position at `index`; returns a detached copy in `snapshot` mode and the same event otherwise |
 
 Append, seed/restore, and event adoption/snapshot reject any `header.system` and exactly empty optional request-header fields (`tools: []`, `adapterDefaults: {}`) instead of normalizing input. Tool-result `data.error` is allowed only when the first-class message has `isError === true`; failure identity remains optional. Adoption validates event-local metadata but not referenced history or replacement membership.
 
@@ -145,6 +146,8 @@ The error code is `TOOL_NOT_STARTED` when the log holds no `tool/call` for the r
 
 `ToolCallRecovery` provides the same tracking for a live step: a driver passes each committed event to `observe()` and reads the pending results from `results()` before it closes the step.
 
+`OpenTurnTracker` provides the incremental form for a streaming reader: construct it with the close cause, pass each committed event to `observe()`, and read `closers()` after the last event. It retains the open turn and step cursor plus pending tool requests, not the event log; `interruptedTurnClosers` uses it.
+
 ### Encode sequence ranges
 
 `encodeSeqRanges(values)` and `decodeSeqRanges(value, maxEntries?)` convert a `sourceEventSeqs` list between its in-memory form and a shorter JSON form. Encoding replaces each run of three or more consecutive sequence numbers with an inclusive `[start, end]` pair, so `[1, 2, 3, 5, 6, 9]` becomes `[[1, 3], 5, 6, 9]`; a list that is not strictly increasing is returned as a copy without pairs. Decoding expands the pairs and throws a `TypeError` when the value is not an array, when an entry is neither a non-negative safe integer nor a `[start, end]` pair with `start <= end`, when the expanded list exceeds `maxEntries`, or when a list with pairs is not strictly increasing.
@@ -165,7 +168,7 @@ This section explains how the package realizes the behavior above; the observabl
 
 ### Design concept
 
-The package contains the definitions that every writer and reader of a Session log shares, and no object that owns a log. Each function takes the events or the header it works on as arguments; `ToolCallRecovery` is the one class with mutable state, and it keeps pending tool requests, not events. The package never imports the Session Store, at run time or in a type position, so a consumer of these definitions does not load the implementation of the store.
+The package contains the definitions that every writer and reader of a Session log shares, and no object that owns a log. Each function takes the events or the header it works on as arguments; `ToolCallRecovery` and `OpenTurnTracker` are the classes with mutable state, and they keep pending tool requests and the open turn cursor, not events. The package never imports the Session Store, at run time or in a type position, so a consumer of these definitions does not load the implementation of the store.
 
 Each model attempt that reaches settlement commits one event: `assistant/message` carries the assembled model-visible message plus its compact timed stream, while `assistant/attempt` retains a failed, retried, cancelled, or stream-error attempt without adding model history. A hard process loss before settlement leaves no durable attempt stream.
 

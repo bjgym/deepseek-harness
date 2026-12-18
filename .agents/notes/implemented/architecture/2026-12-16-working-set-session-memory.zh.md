@@ -26,7 +26,7 @@ append-only 的持久 Session 日志仍然是完整权威。Host 内存是工作
 
 `SessionPersistence.openReadWindow` 返回固定在一个 header、继承 cut 与已存事件计数上的窗口；后端无法服务时返回 `undefined`。打开不获取写所有权，也不物化完整日志；之后表示形式变化会使读取以 `SessionReadWindowUnavailableError` 拒绝。JSONL provider 服务 current-format、未 seed、Zstandard 编码的日志，包括活跃写者的持久前缀，并对 torn tail 与历史 generation 回退。SQLite 直接服务内联行，不做 read-open 预热，并拒绝已归档行。
 
-人类历史页走 `HistoryController.events`。普通冷 Session 首先尝试钉住的已存窗口；有界反向读取沿用现有的消息、Turn、source 组与编码字节切分规则，并跨块读取以补齐 source 组。需要跨事件 surface 或 projection 校验的记录，在钉住前缀上使用 `validateStoredHistorySurface`。不可用窗口、校验失败、活跃 Session 与不支持的产物回退到完整 observation 路径；它们绝不产生缩短的页面。Follow opening 为精确 projection baseline 获取完整 observation，再在该 observation 上通过钉住范围窗口切出 opening 记录，完整 observation 是回退权威。`HistoryController` 把 `historyPageBytes` 用作软预算：固定 follow 字段绝不拆分，单条记录或 append-origin source 组超出预算时整体发送。
+人类历史页走 `HistoryController.events`。普通冷 Session 首先尝试钉住的已存窗口；有界反向读取沿用现有的消息、Turn、source 组与编码字节切分规则，并跨块读取以补齐 source 组。需要跨事件 surface 或 projection 校验的记录，在钉住前缀上使用 `validateStoredHistorySurface`。不可用窗口、校验失败、活跃 Session 与不支持的产物回退到完整 observation 路径；它们绝不产生缩短的页面。Follow opening 获取精确 observation；对具有有限读取窗口的当前未 seeded 日志，该观察在流式读取期间折叠每个活跃状态与 surface，而不物化日志，并且只在事件图的估算大小不超过固定上限时保留事件体。message-projection 事件、不可用窗口，以及缓存流式基线之后登记的状态会回退到完整读取。Follow 随后在该 observation 上通过钉住范围窗口切出 opening 记录。`HistoryController` 把 `historyPageBytes` 用作软预算：固定 follow 字段绝不拆分，单条记录或 append-origin source 组超出预算时整体发送。
 
 ### 软内存压力
 
@@ -60,7 +60,7 @@ append-only 的持久 Session 日志仍然是完整权威。Host 内存是工作
 
 [会话摘要浏览器场景](../../../../apps/web/tests/summary-conversation-view.e2e.ts)与[长历史摘要场景](../../../../apps/web/tests/summary-long-history.e2e.ts)覆盖默认打开 Chat、没有顶层 Summary 标签、Trajectory 内的 Summary 列表、最新优先的 Turn 行、打开 Summary 时不渲染 Chat transcript、在所选 Turn 打开 Chat，以及重载后保留该选择。`ui-conversation` 的视图选择测试覆盖已保存、配置默认、回退与钉住视图。Host 测试覆盖已存窗口读取、compaction 释放、close 后读取、恢复/fork 等价、压力切换、Gateway 暂停与观察缓存驱逐。受影响的 `ui-conversation`、`ui-chat` 与 `ui-trajectory` 包测试通过（140 个文件，2,451 个测试）。conversation、summary-long-history、large-record-histories、changed-files-turn、steering、auto-review-denial、navigation-panes、conversation-view-tabs、markdown-images 与 preview-boot Web 场景通过；直接受影响的五个场景在最终编辑后重跑通过（18 个测试）。本次视图调整没有重跑完整 Web 快照套件。
 
-提供方请求上限与压缩收缩有单独的回归测试：`llm-deepseek` 与 `llm-pi-ai` 在任何 HTTP 请求前以 `REQUEST_TOO_LARGE` 拒绝超限序列化请求体、在精确边界按 UTF-8 字节计量，并在解析后的模型元数据中暴露 `maxRequestBytes`；`compaction-basic` 在同一个事务内收缩受请求与上下文上限约束的摘要范围，在不存在更小平衡前缀时保留结构化错误，并覆盖同路由溢出、显式摘要目标与手动压缩对摘要路由上下文的预检；`llm-retry` 确认 always 模式在没有持久下游进展时不重试 `REQUEST_TOO_LARGE`。受影响的 LLM、重试与压缩包测试通过（84 个文件、1,975 个测试），大历史内存基准重跑通过五个用例，其中 `history-pages` 在 128 MB 下运行（13/50 页、152/602 条记录、常驻堆平稳），冷激活在 256 MB 门禁下运行（602 条记录、约 148 MB 常驻堆）。
+提供方请求上限与压缩收缩有单独的回归测试：`llm-deepseek` 与 `llm-pi-ai` 在任何 HTTP 请求前以 `REQUEST_TOO_LARGE` 拒绝超限序列化请求体、在精确边界按 UTF-8 字节计量，并在解析后的模型元数据中暴露 `maxRequestBytes`；`compaction-basic` 在同一个事务内收缩受请求与上下文上限约束的摘要范围，在不存在更小平衡前缀时保留结构化错误，并覆盖同路由溢出、显式摘要目标与手动压缩对摘要路由上下文的预检；`llm-retry` 确认 always 模式在没有持久下游进展时不重试 `REQUEST_TOO_LARGE`。受影响的 LLM、重试与压缩包测试通过（84 个文件、1,975 个测试），大历史内存基准在更新后的门禁下覆盖这些路径：首次历史与编码首次历史在 128 MB 下运行且常驻堆平稳，压缩后的首次历史在 128 MB 下运行，历史分页在 128 MB 下运行，冷激活在 192 MB 下运行。
 
 Session Controller journal 套件覆盖 `historyRecordBytes` 硬上限：恰好达到上限的记录通过，超限记录在分页与 follow opening 都以 `session/history-record-too-large` 失败，各记录单独可容纳但 append-origin source 组超限时以 `kind: 'source-group'` 失败，且不截断历史。上述读后物化残余项没有对应的内存门禁。
 
@@ -82,8 +82,8 @@ Session Controller journal 套件覆盖 `historyRecordBytes` 硬上限：恰好�
 
 ## 延期工作
 
-- **仅摘要的 Session 打开。** Session 打开仍加载一个有界原始历史页，Follow 仍为精确 projection baseline 获取完整 observation。尚未实现一种省略原始 conversation facet、同时保留实时 assistant 输出、审批、提问与 prompt-echo 行为的打开模式。
-- **冷 Follow 激活内存。** 100-turn 冷激活仍为精确 projection baseline 物化完整已存日志：在 128 MB 与 160 MB 下以致命堆错误失败，需要 256 MB old-space 门禁。只有在所有者接受 256 MB 需求时，这才能作为经测量的残余项被接受；OOM 会终止 Host 进程而非返回可恢复的页面错误，不过持久 Session 日志不受影响，Turn 会以 interrupted 重新打开。
+- **仅摘要的 Session 打开。** Session 打开仍加载一个有界原始历史页，Follow 仍为精确 projection baseline 获取 observation。尚未实现一种省略原始 conversation facet、同时保留实时 assistant 输出、审批、提问与 prompt-echo 行为的打开模式。
+- **冷 Follow 激活内存。** 100-turn 冷激活仍保留完整可写 Agent Session 日志及其模型上下文：流式投影基线移除了重复的 observation 副本，但激活在 128 MB 与 160 MB 下仍以致命堆错误失败，需要 192 MB old-space 门禁。OOM 会终止 Host 进程而非返回可恢复的页面错误，不过持久 Session 日志不受影响，Turn 会以 interrupted 重新打开。
 - **崩溃规模记录的物化。** 硬上限 `historyRecordBytes`（默认 32 MiB）会以 `session/history-record-too-large` 拒绝超过它的所选记录或 append-origin source 组，而不是整体发送；但检查发生在所选页面读取完成之后，Host 读取器和完整 observation 回退仍可能在拒绝前物化崩溃规模的记录。读取前记录上限、引用或分块历史投递仍延期。
 - **保留失败尝试的展示。** 失败尝试的原始部分输出持久保存在 `assistant/attempt`，但 Chat 与 Trajectory 在重试时清空可见草稿，不渲染保留的部分尝试视图。上述产品决策保持重试与继续由用户发起；续写或部分 UI 方案仍延期。
 - **通用内存边界。** 只释放 compaction 与 prune 淘汰的事件体；通用前缀或 log-only 驱逐、projection cache 的 storage domain 边界，以及释放后冷 token-meter 或 telemetry 重放仍是后续工作。Telemetry 历史捕获遇到已释放历史会记录警告并报告不可用；新的读取使用 `readEvents()`。
@@ -94,7 +94,7 @@ Session Controller journal 套件覆盖 `historyRecordBytes` 硬上限：恰好�
 - 活跃 Session 内存由工作集与显式释放事件体的数量约束，不再随完整历史日志增长。已释放事件体仍在持久存储中，可通过 `readEvents()`、历史页、fork、回放与恢复读取。
 - 分页大 Session 不再需要完整的内存事件图：页面遍历在 128 MB old-space 限制下完成，而完整历史对照失败；常驻堆在历史增长四倍时保持平稳。
 - 驱逐是保守的：只释放已提交且持久化的 replacement 所淘汰的准确原始事件。更宽的预算缓解来自暂停 Gateway 源生产与驱逐未钉住 observation，而不是删除历史。
-- 冷 Follow opening 仍为精确 projection 付出完整 observation 的工作；因此大型冷打开可能超出只能容纳工作集的堆限制。出厂 Chat 打开仍携带一个有界原始页。
+- 冷 Follow opening 通过有限的已存读取折叠其投影基线，而不是物化完整日志，并且只在固定估算大小上限内保留事件体。冷 Agent 激活仍保留完整可写 Session 日志与模型上下文，因此激活比投影打开需要更多老生代。出厂 Chat 打开仍携带一个有界原始页。
 - 模型请求字节在每个 provider 路由上于派发前以结构化 `REQUEST_TOO_LARGE` 失败强制校验，而压缩在同一 code 或上下文上限失败下收缩自身摘要范围；不发送超限摘要请求，也不为适配而丢弃历史。
 - 超过硬上限 `historyRecordBytes` 的所选记录或 append-origin source 组不再发送，而是以 `session/history-record-too-large` 失败。崩溃规模的记录仍可能在该读后检查前被 Host 读取器物化，因此硬工作集保证需要大小感知读取器或分块投递。
 - Web 默认仍以 Chat 为第一个视图，并把 Summary 列表移入 Trajectory；Chat 与 Trajectory 同时注册时显示视图行。coding view 继续隐藏 Trajectory 与代码差异。

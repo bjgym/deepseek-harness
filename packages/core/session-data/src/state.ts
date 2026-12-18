@@ -318,6 +318,60 @@ export class SessionStateRegistry {
   }
 
   /**
+   * Fold every live state generation once over a complete chunked event stream
+   * and install the resulting cells for `view`. Entries that already have a
+   * cell for `view` are left untouched. The stream must contain events 0
+   * through `view.seq - 1` exactly once in ascending order; the method keeps
+   * only cells, never the event bodies.
+   * @param view - data view whose header, inherited cut, and fatal seq the cells belong to.
+   * @param chunks - complete event stream as contiguous chunks.
+   * @throws `HarnessError` with code {@link SESSION_STATE_LOG_GAP} when the stream does not match the view's log length or sequence.
+   */
+  async foldLiveStatesFromEvents(
+    view: ReadonlySessionData,
+    chunks: AsyncIterable<readonly SessionEvent[]>,
+  ): Promise<void> {
+    const folded: { readonly entry: StateEntry; readonly cell: StateCell }[] = []
+    for (const entry of this.entries.values()) {
+      if (entry.refs === 0 || entry.cells.has(view)) continue
+      folded.push({
+        entry,
+        cell: { state: entry.def.init(view.header, view.inheritedEventCount), observedSeq: -1 },
+      })
+    }
+    let expected = 0
+    for await (const chunk of chunks) {
+      for (const event of chunk) {
+        const seq = SessionSeq(expected)
+        if (event.seq !== seq) {
+          throw new HarnessError(
+            `session state streaming fold cannot advance across event seq ${String(event.seq)} where ${String(expected)} was required`,
+            SESSION_STATE_LOG_GAP,
+          )
+        }
+        for (const { entry, cell } of folded) {
+          if (cell.failure !== undefined) continue
+          try {
+            cell.state = entry.def.apply(cell.state, event)
+          } catch (error: unknown) {
+            cell.failure = { error }
+            continue
+          }
+          cell.observedSeq = event.seq
+        }
+        expected += 1
+      }
+    }
+    if (expected !== view.seq) {
+      throw new HarnessError(
+        `session state streaming fold reached seq ${String(expected - 1)} but the data ends at seq ${String(view.seq - 1)}`,
+        SESSION_STATE_LOG_GAP,
+      )
+    }
+    for (const { entry, cell } of folded) entry.cells.set(view, cell)
+  }
+
+  /**
    * Decode stored rows through the registration table: a row is served when
    * its key is live, its `ver` equals the generation's `stateVersion`, and its
    * `val` passes the generation's `stateSchema`; any other row is skipped.

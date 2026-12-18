@@ -3,14 +3,14 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.3.0-rc.2/retired-session-event-bodies/guide.md
 /:
-  en: f0924400e924095f
-  zh: d2c8062d5d260b0d
+  en: 924a3cf42942368e
+  zh: 32dfd2ebc7d30b56
 /retired-session-event-bodies-can-be-released:
   en: dfff553f845e3d03
   zh: f59b4908cfbcc45a
 /retired-session-event-bodies-can-be-released/change:
-  en: d08b3b8b55e01d7b
-  zh: cef998d5a1991321
+  en: 714f5fb56255f997
+  zh: e3e4e5743a83728a
 /retired-session-event-bodies-can-be-released/migration:
-  en: 26b7b64312d7afa2
-  zh: 88dbfe0fde409809
+  en: 0ad918bc27e01938
+  zh: db9760847d582b4e

@@ -18,7 +18,7 @@ import { assertContiguous, materializeAppendBatch, validateStoredEvents, Session
   SessionPersistenceNotFoundError, SessionPersistenceRevision, SessionReadOnlyError, SessionReadWindowUnavailableError,
   sessionFormatVersionRefusal } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionAccess, SessionHandle, SessionHandleAppendOptions, SessionHandleFlushOptions,
-  SessionHandleReadOptions, SessionPersistenceCreateOptions, SessionPersistenceSnapshot,
+  SessionHandleReadOptions, SessionHandleReadResult, SessionPersistenceCreateOptions, SessionPersistenceSnapshot,
   SessionReadWindow } from '@deepseek-ai/dsh-session-persistence'
 import { decodeHeader, decodeEvent, materializeHeader } from './codec.ts'
 import { SessionWriteLease } from './lease.ts'
@@ -1557,6 +1557,31 @@ class SqliteReadWindow implements SessionReadWindow {
     if (count === 0) return { eventState: 'detached', events: [] }
     const events = await this.store.read(this.header, offset, count, options?.signal, { rejectArchive: true })
     return { eventState: 'detached', events }
+  }
+
+  /**
+   * Read the pinned prefix in bounded forward slices. SQLite rows are read in
+   * sequence order, so this needs no random-access cover scan.
+   * @param options - optional cancellation.
+   * @returns caller-owned event slices covering the pinned prefix.
+   */
+  async *iterate(options?: SessionHandleReadOptions): AsyncIterable<SessionHandleReadResult> {
+    if (this.closed) throw new SessionHandleClosedError(this.id, 'read')
+    options?.signal?.throwIfAborted()
+    let offset = 0
+    while (offset < this.eventCount) {
+      options?.signal?.throwIfAborted()
+      const count = Math.min(64, this.eventCount - offset)
+      const events = await this.store.read(this.header, offset, count, options?.signal, { rejectArchive: true })
+      if (events.length !== count) {
+        throw new SessionPersistenceCorruptionError(
+          `session "${this.id}": bounded event stream requested ${String(count)} events at seq ${String(offset)} but decoded ${String(events.length)}`,
+          {},
+        )
+      }
+      yield { eventState: 'detached', events }
+      offset += count
+    }
   }
 
   close(): Promise<void> {

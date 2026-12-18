@@ -105,7 +105,7 @@ A created session is observable in this process from the moment `create` resolve
 
 ## Bounded history windows
 
-`ctx.sessionPersistence.openReadWindow(id, options?)` is an optional capability for bounded historical reads. It returns a window pinned to one stored header, inherited cut, and stored `eventCount`, or `undefined` when the backend cannot serve that Session this way. `read(offset, length)` materializes only the requested range and never observes later appends. A window does not validate its complete prefix by itself: callers that need cross-event proof can replay the pinned prefix through a surface validator, such as `SessionQuery.validateStoredHistorySurface`, or use a complete observation. When a writer is active, the pinned count is the prefix stored at open; accepted events not yet stored are excluded. The SQLite provider serves inline Sessions, including active writers' committed prefix, and declines archived ones. The JSONL provider serves current-format, unseeded Zstandard logs, including active writers' durable prefix, without torn or recovered tails; other JSONL representations return no window. A representation change after open, such as archival, rejects later reads with `SessionReadWindowUnavailableError`.
+`ctx.sessionPersistence.openReadWindow(id, options?)` is an optional capability for bounded historical reads. It returns a window pinned to one stored header, inherited cut, and stored `eventCount`, or `undefined` when the backend cannot serve that Session this way. `read(offset, length)` materializes only the requested range and never observes later appends; the optional `iterate(options?)` streams the complete pinned prefix once as caller-owned chunks in sequence order, which the JSONL and SQLite windows implement to avoid repeated random-access scans. A window does not validate its complete prefix by itself: callers that need cross-event proof can replay the pinned prefix through a surface validator, such as `SessionQuery.validateStoredHistorySurface`, or use a complete observation. When a writer is active, the pinned count is the prefix stored at open; accepted events not yet stored are excluded. The SQLite provider serves inline Sessions, including active writers' committed prefix, and declines archived ones. The JSONL provider serves current-format, unseeded Zstandard logs, including active writers' durable prefix, without torn or recovered tails; other JSONL representations return no window. A representation change after open, such as archival, rejects later reads with `SessionReadWindowUnavailableError`.
 
 ```ts type-equiv
 /**
@@ -140,6 +140,21 @@ interface SessionReadWindow extends AsyncDisposable {
    *   can no longer serve the pinned window.
    */
   read(offset?: number, length?: number, options?: SessionHandleReadOptions): Promise<SessionHandleReadResult>
+
+  /**
+   * Iterate the complete pinned prefix once in ascending sequence order.
+   * Optional: backends that can read storage sequentially implement it so a
+   * full-log consumer avoids the random-access frame or index scans of repeated
+   * {@link read} calls. Each event appears exactly once; chunk boundaries are
+   * backend-defined and caller-owned. The iterator holds only the current
+   * backend chunk and does not materialize the complete log.
+   * @param options - optional cancellation observed before backend work and between chunks.
+   * @returns an async iterable of event chunks in ascending sequence order.
+   * @throws {SessionHandleClosedError} after the window has been closed.
+   * @throws {SessionReadWindowUnavailableError} when the stored representation
+   *   can no longer serve the pinned window.
+   */
+  iterate?(options?: SessionHandleReadOptions): AsyncIterable<SessionHandleReadResult>
 
   /**
    * Release the window. Idempotent, asynchronous, and deliberately not cancellable.

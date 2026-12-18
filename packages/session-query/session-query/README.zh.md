@@ -117,13 +117,13 @@ kind: "package-reference"
 <a id="observation-cache"></a>
 ### 观察缓存
 
-`observeSession` 不经过列表预检直接构建定点观察。实时观察以当前日志长度固定 cut，并在首次读取时才物化 `events`；已准备观察则在首次读取时从其存储数据取得同一快照。因此只需要 header、cursor、projection 或显式范围的消费者不会另外保留完整事件数组；日志只会追加，所以延后的首次读取得到的仍然正好是该前缀。冷路径先对存储会话执行 `stat`，再查询自有的有界缓存，缓存键为持久化实例加 `stat` 修订：修订未变则复用已打开的只读数据，不再重读日志；修订变化或持久化实例被替换则经 `ctx.sessionData.open(id, { mode: 'read' })` 重新打开日志并替换条目。未挂载 `sessionData` 提供方时，冷观察以 `SESSION_QUERY_PERSISTENCE_FAILED` 失败。缓存保留 `preparedSessionCacheSize` 个条目并按最久未用淘汰，被活跃观察租约钉住的条目从不被淘汰；读取中途转为实时的会话会重试实时路径。收到软 `memory-pressure/transition` 通告时会立即驱逐所有未钉住的缓存条目，而对应服务处于软压力期间新的已准备观察不会被缓存；之后的读取会按需重新打开该 Session。
+`observeSession` 不经过列表预检直接构建定点观察。实时观察以当前日志长度固定 cut，并在首次读取时才物化 `events`；已准备观察在持有完整存储数据时于首次读取取得同一快照。冷投影观察则通过有限读取窗口折叠投影与 surface 校验，只在事件图的估算大小不超过固定上限时保留事件体；超出后 `events` 属性抛出 `SESSION_EVENT_UNAVAILABLE`，显式范围消费方使用 `observation.data.readEvents()`。因此只需要 header、cursor、projection 或显式范围的消费者不会另外保留完整事件数组；日志只会追加，所以延后的首次读取得到的仍然正好是该前缀。冷路径先对存储会话执行 `stat`，再查询自有的有界缓存，缓存键为持久化实例加 `stat` 修订：修订未变则复用已打开的只读数据，不再重读日志；修订变化或持久化实例被替换则经有限流（符合条件时）或 `ctx.sessionData.open(id, { mode: 'read' })` 重新打开并替换条目。未挂载 `sessionData` 提供方时，冷观察以 `SESSION_QUERY_PERSISTENCE_FAILED` 失败。缓存保留 `preparedSessionCacheSize` 个条目并按最久未用淘汰，被活跃观察租约钉住的条目从不被淘汰；读取中途转为实时的会话会重试实时路径。收到软 `memory-pressure/transition` 通告时会立即驱逐所有未钉住的缓存条目，而对应服务处于软压力期间新的已准备观察不会被缓存；之后的读取会按需重新打开该 Session。
 
 冷 `SessionObservation` 通过 `persistedEventCount` 区分 `events` 中已存储的前缀与内存中补出的中断轮次修复事件。fork 调用方将这些修复事件保留在孩子的后缀中。实时观察不带该字段，因为实时 log 没有读取时补出的修复。
 
 每个观察都以 `data` 暴露一个 `ReadonlySessionData`：冷数据反映观察到的日志，live 数据是 Session 的转发视图，可以越过 `cursor` 继续前进。观察的 events、cursor、revision、已存储事件计数与投影基线保持固定。任何数据都可以用 `observation.data.getState(key)` 按 key 读取其 `sessionData` 服务上登记的状态；已登记的投影通过 `sessionProjections.getProjections(observation.data, keys?)` 或登记句柄读取。
 
-冷观察从不构造 `Session`，也不追加恢复标记。`projectionMode: 'all'` 时，它通过 `sessionProjections.getProjections(data)` 同步读取所有已登记单元；读模式打开已在投影缓存持有匹配记录时从其行恢复了单元状态；投影失败会拒绝该观察。`projectionMode: 'none'` 时，观察不操作投影状态。每份观察租约都应在读取结束后释放。
+冷观察从不构造 `Session`，也不追加恢复标记。`projectionMode: 'all'` 时，完整读取先从匹配的投影缓存行恢复状态，再通过 `sessionProjections.getProjections(data)` 读取所有已登记单元；对具有有限读取窗口的当前未 seeded 日志，观察则改为一次流式读取，折叠每个活跃状态与 surface validator，再从这些 cell 读取同样的单元，并在日志包含已登记 message-projection 事件时回退到完整读取。缓存流式基线之后新登记的状态会在下一次读取时从存储重新开始；投影失败会拒绝该观察。`projectionMode: 'none'` 时，观察不操作投影状态。每份观察租约都应在读取结束后释放。
 
 ### 有界历史窗口
 

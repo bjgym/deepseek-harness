@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { SessionLogOffset, SessionSeq, type SessionId } from '@deepseek-ai/dsh-session'
-import type { SessionHeader } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import {
   SessionHandleClosedError, type SessionPersistence, type SessionReadWindow,
 } from '@deepseek-ai/dsh-session-persistence'
@@ -98,6 +98,26 @@ describe('JsonlSessionPersistence read windows', () => {
     expect(await window.read()).toMatchObject({ events })
     expect((await window.read(events.length, 1)).events).toEqual([])
     await window.close()
+  })
+
+  it('iterates the complete pinned prefix in order without decompressing a frame twice', async () => {
+    const { persistence } = await mount()
+    const header = meta('window-iterate', '/work')
+    const events = oneTurnLog()
+    await writeLog(persistence, header, events, true)
+
+    const window = requireWindow(await persistence.openReadWindow(header.id))
+    if (window.iterate === undefined) throw new Error('expected the current JSONL window to iterate')
+    const seen: SessionEvent[] = []
+    for await (const page of window.iterate()) {
+      expect(page.eventState).toBe('detached')
+      expect(page.events.length).toBeGreaterThan(0)
+      for (const event of page.events) seen.push(event)
+    }
+    expect(seen).toEqual(events)
+    await window.close()
+    await expect(window.iterate()[Symbol.asyncIterator]().next())
+      .rejects.toBeInstanceOf(SessionHandleClosedError)
   })
 
   it('serves an active writer durable prefix without its buffered live event', async () => {

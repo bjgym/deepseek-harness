@@ -118,79 +118,53 @@ export async function scanZstdFramesFromFile(
   signal?: AbortSignal,
 ): Promise<ZstdFrameScan> {
   const frames: ZstdFrameRange[] = []
-  const readAt = async (position: number, length: number): Promise<Buffer | undefined> => {
-    if (position + length > size) return undefined
-    const buffer = Buffer.alloc(length)
-    let filled = 0
-    while (filled < length) {
-      signal?.throwIfAborted()
-      const { bytesRead } = await handle.read(buffer, filled, length - filled, position + filled)
-      signal?.throwIfAborted()
-      if (bytesRead === 0) return undefined
-      filled += bytesRead
-    }
-    return buffer
-  }
-  let offset = 0
-  while (offset < size) {
-    const start = offset
-    if (size - offset < 4) return { frames, tornStart: start }
-    const magic = await readAt(offset, 4)
-    if (magic === undefined || magic.readUInt32LE(0) !== ZSTD_MAGIC) {
-      throw /* plain-error: the synchronous frame scanner uses this structural error vocabulary. */ new Error(
-        `corrupt Zstandard session log: invalid frame magic at byte ${offset}`,
-      )
-    }
-    offset += 4
-    if (offset === size) return { frames, tornStart: start }
-
-    const descriptorBytes = await readAt(offset, 1)
-    if (descriptorBytes === undefined) return { frames, tornStart: start }
-    const descriptor = descriptorBytes.readUInt8(0)
-    offset += 1
-    if ((descriptor & 0x18) !== 0) {
-      throw /* plain-error: the synchronous frame scanner uses this structural error vocabulary. */ new Error(
-        `corrupt Zstandard session log: reserved frame-header bit at byte ${offset - 1}`,
-      )
-    }
-
-    const contentSizeFlag = descriptor >>> 6
-    const singleSegment = (descriptor & 0x20) !== 0
-    const checksum = (descriptor & 0x04) !== 0
-    const dictionaryFlag = descriptor & 0x03
-    const dictionaryBytes = dictionaryFlag === 3 ? 4 : dictionaryFlag
-    const contentSizeBytes = contentSizeFlag === 0
-      ? (singleSegment ? 1 : 0)
-      : 1 << contentSizeFlag
-    const remainingHeaderBytes = (singleSegment ? 0 : 1) + dictionaryBytes + contentSizeBytes
-    if (size - offset < remainingHeaderBytes) return { frames, tornStart: start }
-    offset += remainingHeaderBytes
-
-    for (;;) {
-      if (size - offset < 3) return { frames, tornStart: start }
-      const blockHeaderBytes = await readAt(offset, 3)
-      if (blockHeaderBytes === undefined) return { frames, tornStart: start }
-      const blockHeader = blockHeaderBytes.readUIntLE(0, 3)
-      offset += 3
-      const lastBlock = (blockHeader & 1) !== 0
-      const blockType = (blockHeader >>> 1) & 0x03
-      const blockSize = blockHeader >>> 3
-      if (blockType === 0x03) {
-        throw /* plain-error: the synchronous frame scanner uses this structural error vocabulary. */ new Error(
-          `corrupt Zstandard session log: reserved block type at byte ${offset - 3}`,
-        )
+  const chunkBytes = 256 * 1024
+  let position = 0
+  let pending = Buffer.alloc(0)
+  let pendingStart = 0
+  while (position < size || pending.length > 0) {
+    signal?.throwIfAborted()
+    let chunk = Buffer.alloc(0)
+    let shortRead = false
+    let frameReadEnd = position
+    if (position < size) {
+      const wanted = Math.min(chunkBytes, size - position)
+      const buffer = Buffer.allocUnsafe(wanted)
+      let filled = 0
+      while (filled < wanted) {
+        signal?.throwIfAborted()
+        const { bytesRead } = await handle.read(buffer, filled, wanted - filled, position + filled)
+        signal?.throwIfAborted()
+        if (bytesRead === 0) break
+        filled += bytesRead
       }
-      const payloadBytes = blockType === 0x01 ? 1 : blockSize
-      if (size - offset < payloadBytes) return { frames, tornStart: start }
-      offset += payloadBytes
-      if (lastBlock) break
+      frameReadEnd = position + filled
+      shortRead = filled < wanted
+      position = shortRead ? size : frameReadEnd
+      chunk = buffer.subarray(0, filled)
     }
-
-    if (checksum) {
-      if (size - offset < 4) return { frames, tornStart: start }
-      offset += 4
+    const buffer = pending.length === 0
+      ? chunk
+      : Buffer.concat([pending, chunk], pending.length + chunk.length)
+    const scan = scanZstdFrames(buffer)
+    for (const frame of scan.frames) {
+      frames.push({
+        start: pendingStart + frame.start,
+        end: pendingStart + frame.end,
+      })
     }
-    frames.push({ start, end: offset })
+    if (scan.tornStart !== undefined) {
+      pending = Buffer.from(buffer.subarray(scan.tornStart))
+      pendingStart += scan.tornStart
+    } else {
+      pending = Buffer.alloc(0)
+      pendingStart += buffer.length
+    }
+    if (position >= size) {
+      if (pending.length > 0) return { frames, tornStart: pendingStart }
+      if (shortRead) return { frames, tornStart: frameReadEnd }
+      return { frames }
+    }
   }
   return { frames }
 }

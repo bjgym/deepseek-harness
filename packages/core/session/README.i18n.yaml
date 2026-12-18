@@ -21,8 +21,8 @@
   en: 31481d4c7246ec36
   zh: 00b595ac548e2988
 /deepseek-ai-dsh-session/use-this-package/entry-points:
-  en: bd13b6741fb8239c
-  zh: aa2b42b5ad11c8e2
+  en: 6135f674fb4459ec
+  zh: 511a46ceb9b1ebda
 /deepseek-ai-dsh-session/use-this-package/event-types-and-the-log-format:
   en: e1ea4382b9deed9f
   zh: 01d488a4041b7278
@@ -33,8 +33,8 @@
   en: 6610a7274c5f1807
   zh: fd49a393cc0ee1d9
 /deepseek-ai-dsh-session/use-this-package/validate-events-headers-and-seeds:
-  en: 69e31dc99e8fa73b
-  zh: c934c1d84b160f16
+  en: 6976342482a3859e
+  zh: 70318ded89a33510
 /deepseek-ai-dsh-session/use-this-package/derived-history:
   en: add1bcb2040669bd
   zh: deac055d38320eff
@@ -42,8 +42,8 @@
   en: 36d9e66463d02b93
   zh: 3b4a2c2459add801
 /deepseek-ai-dsh-session/use-this-package/close-an-interrupted-turn:
-  en: 99806e069a9d0dc8
-  zh: 871ba8e98cd26f67
+  en: 3e25e14e09935164
+  zh: 12f5ef2a46782c36
 /deepseek-ai-dsh-session/use-this-package/encode-sequence-ranges:
   en: 81c7b88505effce6
   zh: 2bafb34f9ea6262d
@@ -54,8 +54,8 @@
   en: ce7e776e9d516bdb
   zh: 59d2751743db7795
 /deepseek-ai-dsh-session/understand-the-implementation/design-concept:
-  en: ac7b6507ceac31d2
-  zh: 5ca4e55ee9a31b8f
+  en: ab87eb4a08a5c917
+  zh: 453b49fd7035630e
 /deepseek-ai-dsh-session/understand-the-implementation/interfaces-and-classes:
   en: 82d5a85146232a07
   zh: 5902a9a709f0beb4

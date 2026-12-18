@@ -127,7 +127,7 @@ function fixture(
         if (session === undefined) throw new Error(`unknown session ${sessionId}`)
         return {
           header: session.cwd === undefined ? {} : { cwd: session.cwd },
-          events: session.events,
+          data: { readEvents: async () => session.events },
           ...session.workingDirectory === undefined ? {} : { projections: { values: { workingDirectory: session.workingDirectory } } },
           [Symbol.dispose]: () => { disposed.push(sessionId) },
         }

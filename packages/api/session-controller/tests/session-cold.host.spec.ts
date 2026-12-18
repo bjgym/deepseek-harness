@@ -116,7 +116,7 @@ describe('sessions.list cold merge', () => {
       const list = vi.fn(async () => snapshots)
       const stat = vi.fn()
       const open = vi.fn()
-      ctx.provide('sessionPersistence', { list, stat, open } as never)
+      ctx.provide('sessionPersistence', { list, stat, open, openReadWindow: async () => undefined } as never)
       const remote = await createSessionTestRemote(ctx, {
         defaultModelSelection: () => ({ provider: 'p', model: 'm' }),
         cwd: '/tmp',

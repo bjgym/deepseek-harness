@@ -64,6 +64,21 @@ export interface SessionReadWindow extends AsyncDisposable {
   read(offset?: number, length?: number, options?: SessionHandleReadOptions): Promise<SessionHandleReadResult>
 
   /**
+   * Iterate the complete pinned prefix once in ascending sequence order.
+   * Optional: backends that can read storage sequentially implement it so a
+   * full-log consumer avoids the random-access frame or index scans of repeated
+   * {@link read} calls. Each event appears exactly once; chunk boundaries are
+   * backend-defined and caller-owned. The iterator holds only the current
+   * backend chunk and does not materialize the complete log.
+   * @param options - optional cancellation observed before backend work and between chunks.
+   * @returns an async iterable of event chunks in ascending sequence order.
+   * @throws {SessionHandleClosedError} after the window has been closed.
+   * @throws {SessionReadWindowUnavailableError} when the stored representation
+   *   can no longer serve the pinned window.
+   */
+  iterate?(options?: SessionHandleReadOptions): AsyncIterable<SessionHandleReadResult>
+
+  /**
    * Release the window. Idempotent, asynchronous, and deliberately not cancellable.
    */
   close(): Promise<void>

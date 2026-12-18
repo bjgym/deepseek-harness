@@ -20,6 +20,7 @@ import type {
   SessionHandleReadResult,
   SessionPersistenceSnapshot,
   SessionPersistenceStatOptions,
+  SessionReadWindow,
 } from '@deepseek-ai/dsh-session-persistence'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
@@ -87,6 +88,7 @@ interface StubCounters {
   stat: number
   open: number
   read: number
+  windowRead?: number
 }
 
 interface StubHooks {
@@ -100,6 +102,8 @@ interface StubHooks {
   readFailure?: unknown
   /** Replaces the stat result. */
   statFailure?: unknown
+  /** Provides a bounded read window over the stored events. */
+  readWindow?: { readonly iterate?: boolean }
 }
 
 /** Object-stub persistence: the members the observation reader touches, plus `create` and write handles for the mounted provider. */
@@ -167,7 +171,37 @@ function stubPersistence(
     store.set(header.id, { header: structuredClone(header), events: [], revision: `created:${header.id}` })
     return open(header.id, 'write')
   }
-  return { stat, open, create } as never
+  const openReadWindow = async (id: SessionIdType): Promise<SessionReadWindow | undefined> => {
+    if (hooks.readWindow === undefined) return undefined
+    const entry = store.get(id)
+    if (entry === undefined) return undefined
+    const pinned = entry.events.slice()
+    counters.windowRead = (counters.windowRead ?? 0) + 1
+    const window: SessionReadWindow = {
+      id,
+      header: structuredClone(entry.header),
+      inheritedEventCount: SessionLogOffset(0),
+      eventCount: SessionLogOffset(pinned.length),
+      read: async (offset = 0, length = Number.MAX_SAFE_INTEGER) => {
+        counters.windowRead = (counters.windowRead ?? 0) + 1
+        const start = Math.max(0, Math.min(offset, pinned.length))
+        const end = Math.max(start, Math.min(start + length, pinned.length))
+        return { eventState: 'detached', events: structuredClone(pinned.slice(start, end)) }
+      },
+      close: async () => {},
+      [Symbol.asyncDispose]: async () => {},
+    }
+    if (hooks.readWindow.iterate === true) {
+      window.iterate = async function* () {
+        counters.windowRead = (counters.windowRead ?? 0) + 1
+        for (let offset = 0; offset < pinned.length; offset += 2) {
+          yield { eventState: 'detached', events: structuredClone(pinned.slice(offset, offset + 2)) }
+        }
+      }
+    }
+    return window
+  }
+  return { stat, open, create, openReadWindow } as never
 }
 
 /**
@@ -932,6 +966,132 @@ describe('SessionObservationReader cold projections', () => {
     })
     expect(checkpointRowsFor).toHaveBeenCalledExactlyOnceWith(observed.data)
     await ctx.fiber.dispose()
+  })
+
+  it.each([true, false])(
+    'streams an exact projection baseline and interrupted closers through a read window (iterate=%s)',
+    async (iterate) => {
+      const events = interruptedLog('streamed')
+      const observe = async (stream: boolean) => {
+        const ctx = await readerContext()
+        try {
+          await ctx.sessionProjections.register({
+            key: 'testColdEarlyMessages', stateVersion: 1, stateSchema: z.number(), init: () => 0,
+            apply: (state: number, event) => event.type === 'user/message' ? state + 1 : state,
+            wire: { viewSchema: z.number(), view: (state: number) => state },
+          })
+          await ctx.sessionData.register({
+            key: 'streamedObservedMessages', init: () => 0,
+            apply: (state: number, event) => event.type === 'user/message' ? state + 1 : state,
+          })
+          const meta = header(`cold-window-${stream ? 'stream' : 'full'}`)
+          const store = new Map([[meta.id, { header: meta, events, revision: 'r1' }]])
+          const counters: StubCounters = { stat: 0, open: 0, read: 0 }
+          ctx.provide('sessionPersistence', stubPersistence(
+            store,
+            counters,
+            stream ? { readWindow: { iterate } } : {},
+          ))
+          using observed = await new SessionObservationReader(ctx).read(meta.id)
+          const readEvents = await observed.data.readEvents()
+          const legacyEvents = observed.events.map(event => event.type)
+          const firstEvent = observed.data.eventAt(SessionSeq(0))?.type
+          return {
+            projections: observed.projections,
+            state: observed.data.getState('streamedObservedMessages')?.value,
+            persistedEventCount: observed.persistedEventCount,
+            seq: observed.data.seq,
+            allEventsResident: observed.data.allEventsResident,
+            events: readEvents,
+            legacyEvents,
+            firstEvent,
+            counters,
+          }
+        } finally {
+          await ctx.fiber.dispose()
+        }
+      }
+
+      const baseline = await observe(false)
+      const streamed = await observe(true)
+      expect(streamed.projections).toEqual(baseline.projections)
+      expect(streamed.state).toBe(baseline.state)
+      expect(streamed.persistedEventCount).toBe(baseline.persistedEventCount)
+      expect(streamed.seq).toBe(baseline.seq)
+      expect(streamed.allEventsResident).toBe(false)
+      expect(streamed.events).toEqual(baseline.events)
+      expect(streamed.legacyEvents).toEqual(baseline.legacyEvents)
+      expect(streamed.firstEvent).toBe(baseline.firstEvent)
+      expect(streamed.events.at(-1)).toMatchObject({
+        type: 'turn/end',
+        seq: baseline.seq - 1,
+        data: { turn: 1, reason: { kind: 'interrupted' } },
+      })
+      expect(streamed.counters.open).toBe(0)
+      expect(streamed.counters.windowRead).toBeGreaterThan(0)
+      expect(baseline.counters.open).toBe(1)
+    },
+  )
+
+  it('restreams a streaming cold entry when a state registers after its baseline', async () => {
+    const ctx = await readerContext()
+    try {
+      await ctx.sessionProjections.register({
+        key: 'testColdEarlyMessages', stateVersion: 1, stateSchema: z.number(), init: () => 0,
+        apply: (state: number, event) => event.type === 'user/message' ? state + 1 : state,
+        wire: { viewSchema: z.number(), view: (state: number) => state },
+      })
+      const meta = header('cold-window-late')
+      const store = new Map([[meta.id, { header: meta, events: interruptedLog('late'), revision: 'r1' }]])
+      const counters: StubCounters = { stat: 0, open: 0, read: 0 }
+      ctx.provide('sessionPersistence', stubPersistence(store, counters, { readWindow: { iterate: true } }))
+      const reader = new SessionObservationReader(ctx)
+      {
+        using first = await reader.read(meta.id)
+        expect(first.projections?.values.testColdEarlyMessages).toBe(1)
+      }
+      const readsAtBaseline = counters.windowRead ?? 0
+      await ctx.sessionProjections.register({
+        key: 'testColdLateMessages', stateVersion: 1, stateSchema: z.number(), init: () => 0,
+        apply: (state: number, event) => event.type === 'user/message' ? state + 1 : state,
+        wire: { viewSchema: z.number(), view: (state: number) => state },
+      })
+      using second = await reader.read(meta.id)
+      expect(second.projections?.values.testColdLateMessages).toBe(1)
+      expect(counters.open).toBe(0)
+      expect(counters.windowRead ?? 0).toBeGreaterThan(readsAtBaseline)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('streams an exact projection baseline while a projection cache is mounted', async () => {
+    const ctx = await readerContext()
+    try {
+      await ctx.sessionProjections.register({
+        key: 'testColdEarlyMessages', stateVersion: 1, stateSchema: z.number(), init: () => 0,
+        apply: (state: number, event) => event.type === 'user/message' ? state + 1 : state,
+        wire: { viewSchema: z.number(), view: (state: number) => state },
+      })
+      const meta = header('cold-window-cache')
+      const store = new Map([[meta.id, {
+        header: meta,
+        events: [messageEvent(0, 'cached')],
+        revision: 'r1',
+      }]])
+      const counters: StubCounters = { stat: 0, open: 0, read: 0 }
+      ctx.provide('sessionPersistence', stubPersistence(store, counters, { readWindow: { iterate: true } }))
+      ctx.provide('sessionProjectionCache', {
+        checkpointRowsFor: vi.fn().mockReturnValue({
+          testColdEarlyMessages: { ver: 1, seq: SessionSeq(0), val: 1 },
+        }),
+      } as never)
+      using observed = await new SessionObservationReader(ctx).read(meta.id)
+      expect(observed.projections?.values.testColdEarlyMessages).toBe(1)
+      expect(counters.open).toBe(0)
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 
   it('computes no cold projections without a projection registry', async () => {

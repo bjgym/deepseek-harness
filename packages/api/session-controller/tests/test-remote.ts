@@ -174,6 +174,7 @@ export function testSessionPersistence(
     await persistence.list?.(signal) ?? []
   const adapted: Record<string, unknown> = {
     ...persistence,
+    openReadWindow: persistence.openReadWindow ?? (async () => undefined),
     list: async (options?: SessionPersistenceListOptions) =>
       (await listHeaders(options?.signal)).map(header => ({
         header,
