@@ -1550,26 +1550,39 @@ describe('SessionObservationReader streaming window lifecycle', () => {
     }
   })
 
-  it('closes cached streaming windows when the owning context disposes', async () => {
+  it('closes unpinned streaming windows on context disposal and pinned ones on lease release', async () => {
     const ctx = await readerContext()
-    const meta = header('window-owner-dispose')
-    const store = new Map([[meta.id, {
-      header: meta,
-      events: [messageEvent(0, 'cached')],
-      revision: 'r1',
-    }]])
+    const unpinned = header('window-owner-dispose')
+    const pinned = header('window-owner-dispose-pinned')
+    const store = new Map([
+      [unpinned.id, {
+        header: unpinned,
+        events: [messageEvent(0, 'cached')],
+        revision: 'r1',
+      }],
+      [pinned.id, {
+        header: pinned,
+        events: [messageEvent(0, 'pinned')],
+        revision: 'r1',
+      }],
+    ])
     const counters: StubCounters = { stat: 0, open: 0, read: 0 }
     ctx.provide('sessionPersistence', stubPersistence(store, counters, {
       readWindow: { iterate: true },
     }))
     const reader = new SessionObservationReader(ctx)
     {
-      using observed = await reader.read(meta.id)
+      using observed = await reader.read(unpinned.id)
       expect(observed.source).toBe('prepared')
     }
-    expect(counters.windowClose ?? 0).toBe(0)
-    await ctx.fiber.dispose()
-    expect(counters.windowClose).toBe(1)
+    {
+      using observed = await reader.read(pinned.id)
+      expect(observed.source).toBe('prepared')
+      expect(counters.windowClose ?? 0).toBe(0)
+      await ctx.fiber.dispose()
+      expect(counters.windowClose).toBe(1)
+    }
+    expect(counters.windowClose).toBe(2)
   })
 })
 
