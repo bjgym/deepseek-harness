@@ -12,6 +12,7 @@ import { SESSION_EVENT_UNAVAILABLE } from '@deepseek-ai/dsh-session-data'
 import {
   assertSourceEventReferences,
   deriveEventMessage,
+  isSurfaceEvent,
   MESSAGE_PROJECTION_EVENT_TYPES,
   SessionLogOffset,
   SessionSeq,
@@ -26,6 +27,7 @@ import type {
   SurfaceFoldReplacement,
   SurfaceFoldResult,
   SurfaceOp,
+  SurfaceEvent,
   SystemSurfaceNode,
 } from '@deepseek-ai/dsh-session'
 
@@ -394,6 +396,22 @@ export class StreamingSurfaceValidator {
       this.surfaceEvents.set(event.seq, retained)
     }
     this.nextSeq += 1
+  }
+
+  /**
+   * Return retained current surface events in folded order.
+   * Compact validators return content-free shells; use the default mode for message bodies.
+   * @returns the retained current surface events.
+   */
+  currentSurface(): readonly SurfaceEvent[] {
+    return this.state.nodes.map((seq) => {
+      const event = this.surfaceEvents.get(seq)
+      if (event === undefined || !isSurfaceEvent(event)) {
+        /* v8 ignore next -- validate retains every current surface node as its surface event. */
+        throw new Error(`stored surface event seq ${seq} is not retained as a surface event`)
+      }
+      return event
+    })
   }
 }
 

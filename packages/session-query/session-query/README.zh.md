@@ -131,7 +131,7 @@ kind: "package-reference"
 
 ### 读取与追踪
 
-`readSession` 使用 `dsh-session-store` 的 `validateSessionLog` 校验日志。`readSurface`、`listEvents` 与 `traceEvent` 共用一次 `foldSurface` 遍历，把事件分类为 `current`、`shadowed` 或 `log-only`，并校验从零开始且连续的 seq、表层标记的适用性以及替换或引用完整性；任何违规都以 `SESSION_QUERY_INVALID_SURFACE` 失败。追踪是一次性的：会话血缘只读取一次语料库并确定性遍历父级与后代树；事件追踪沿位置替换者跟进到最终节点，同时保持被引用源事件链接不传递。
+`readSession` 使用 `dsh-session-store` 的 `validateSessionLog` 校验日志。`readSurface`、`listEvents` 与 `traceEvent` 共用规范的 `foldSurface` 遍历，把事件分类为 `current`、`shadowed` 或 `log-only`，并校验从零开始且连续的 seq、表层标记的适用性以及替换或引用完整性；任何违规都以 `SESSION_QUERY_INVALID_SURFACE` 失败。对于具有有界存储窗口的合格冷 Session，`readSurface` 会按块校验该窗口，并通过存储表层校验器读取保留的当前 surface，而不是加载完整日志；窗口不可用、中途接入实时 Session、读取不完整或流式校验失败时，回退到完整语料库折叠。追踪是一次性的：会话血缘只读取一次语料库并确定性遍历父级与后代树；事件追踪沿位置替换者跟进到最终节点，同时保持被引用源事件链接不传递。
 
 </details>
 
@@ -168,7 +168,7 @@ kind: "package-reference"
 
 - **无调用方授权**——这是上下文范围内的可信基础设施；模型工具或 UI 必须限制调用方可检查的会话。
 - **无提供方协调器或回退**——服务在搜索上是抽象的，组合必须挂载具体后端；没有搜索提供方注册表或回退实现。
-- **精确读取回放整个日志**——`readSession`、`readSurface`、`filterEvents` 与事件追踪会加载并校验完整逻辑日志，因此非常大的历史每次调用都要付出完整检查；`listSessions` 保持轻量。
+- **精确读取回放整个日志**——`readSession`、`filterEvents` 与事件追踪会加载并校验完整逻辑日志，因此非常大的历史每次调用都要付出完整检查；`readSurface` 会流式读取合格的冷存储窗口并在其他情况下回放完整日志，而 `listSessions` 保持轻量。
 - **有界历史窗口是可选且受提供方限制的能力**——当前随产品交付的提供方支持覆盖内联 SQLite Session 与当前格式、未 seeded、Zstandard JSONL 日志（包括活跃写入者的已存储前缀），但 `openStoredHistoryWindow` 仅服务冷 Session，对活跃 Session、其他 JSONL 日志、已归档 SQLite Session 或撕裂尾部不返回窗口。窗口本身只校验请求的记录；`validateStoredHistorySurface` 会按有界块重放完整固定前缀以获得跨事件证明。
 - **字面文本扫描，而非全文搜索**——`text` 过滤器用正则表达式扫描提取出的文档且不提供排名；带排名的搜索需要挂载后端。
 

@@ -476,18 +476,65 @@ export abstract class SessionQueryEngine extends Service {
   }
 
   /**
-   * Read one session's complete current model surface from one corpus observation.
+   * Read one session's current model surface.
+   * A cold Session with a balanced stored window is validated and folded in
+   * bounded chunks without materializing its complete log; every other case,
+   * and any streaming failure, falls back to the complete corpus read.
    * @param sessionId - live-preferred session id to read.
    * @returns cloned header, current surface, and the last sequence number included in the raw-log capture.
    * @throws when source resolution fails or the session surface is invalid.
    */
   async readSurface(sessionId: SessionId): Promise<SessionSurfaceSnapshot> {
+    if (this.ctx.sessions.get(sessionId) === undefined) {
+      const streamed = await this.readStoredSurface(sessionId)
+      if (streamed !== undefined) return streamed
+    }
     const loaded = await this._corpus.load(sessionId)
     return {
       session: structuredClone(loaded.header),
       inheritedEventCount: loaded.inheritedEventCount,
       capturedThroughSeq: loaded.events.at(-1)?.seq ?? null,
       events: tracing.currentSurfaceEvents(sessionId, loaded.events),
+    }
+  }
+
+  /**
+   * Try one bounded stored-window read of a cold current model surface.
+   * An unavailable window, live handoff, incomplete window read, or validation
+   * failure returns undefined so the caller keeps the complete-read behavior.
+   * @param sessionId - Session identity to read.
+   * @returns the streamed snapshot, or undefined for the complete-read fallback.
+   */
+  private async readStoredSurface(sessionId: SessionId): Promise<SessionSurfaceSnapshot | undefined> {
+    let window: SessionReadWindow | undefined
+    try {
+      window = await this.openStoredHistoryWindow(sessionId)
+      if (window === undefined) return undefined
+      const validator = createStoredSurfaceValidator(this.ctx.sessions.messageProjections)
+      for (let offset = 0; offset < window.eventCount; offset += STORED_SURFACE_VALIDATION_CHUNK_EVENTS) {
+        const length = Math.min(STORED_SURFACE_VALIDATION_CHUNK_EVENTS, window.eventCount - offset)
+        const page = await window.read(offset, length)
+        if (page.events.length !== length) return undefined
+        for (const event of page.events) validator.validate(event)
+      }
+      if (this.ctx.sessions.get(sessionId) !== undefined) return undefined
+      return {
+        session: structuredClone(window.header),
+        inheritedEventCount: window.inheritedEventCount,
+        capturedThroughSeq: window.eventCount === 0 ? null : SessionSeq(window.eventCount - 1),
+        events: validator.currentSurface().map(snapshotSessionEvent),
+      }
+    } catch (_streamFailed) {
+      // The complete corpus read owns the fallback result or error taxonomy.
+      return undefined
+    } finally {
+      if (window !== undefined) {
+        try {
+          await window.close()
+        } catch (_closeFailed) {
+          // A read-only streaming window cannot invalidate a snapshot that was already folded.
+        }
+      }
     }
   }
 

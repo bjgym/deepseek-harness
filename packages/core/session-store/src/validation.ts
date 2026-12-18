@@ -6,7 +6,7 @@
 import { checkSessionLog, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type {
   SessionEvent, SessionHeader, SessionMessageProjection, SessionSeedEventState,
-  SurfaceTransitionValidator,
+  StoredSurfaceValidator, SurfaceTransitionValidator,
 } from '@deepseek-ai/dsh-session'
 import { StreamingSurfaceValidator, SurfaceManager, type StoredSurfaceValidatorOptions } from './surface.ts'
 
@@ -87,11 +87,11 @@ export function validateSessionLog(
  * bodies only in the default mode.
  * @param projections - message definitions registered for the stored log.
  * @param options - retention mode; compact mode rejects projection events before interpreting them.
- * @returns a validator that accepts events from seq 0 in contiguous order.
+ * @returns a validator for contiguous events from seq 0 that exposes its retained current surface via `currentSurface()`.
  */
 export function createStoredSurfaceValidator(
   projections: readonly SessionMessageProjection[] = [],
   options?: StoredSurfaceValidatorOptions,
-): { validate(event: SessionEvent): void } {
+): StoredSurfaceValidator {
   return new StreamingSurfaceValidator(projections, options)
 }

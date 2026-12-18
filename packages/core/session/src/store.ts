@@ -5,7 +5,7 @@
 
 import type { Session } from './session.ts'
 import type { SessionMessageProjection } from './surface.ts'
-import type { SessionEvent, SessionId } from './types.ts'
+import type { SessionEvent, SessionId, SurfaceEvent } from './types.ts'
 
 /**
  * Incremental validator for one complete stored Session log supplied in
@@ -20,6 +20,13 @@ export interface StoredSurfaceValidator {
    *   cross-event reference is invalid.
    */
   validate(event: SessionEvent): void
+
+  /**
+   * Return retained current surface events in folded order.
+   * Compact validators return content-free shells instead of message bodies.
+   * @returns retained current surface events.
+   */
+  currentSurface(): readonly SurfaceEvent[]
 }
 
 /**

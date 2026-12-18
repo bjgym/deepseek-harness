@@ -507,7 +507,10 @@ async listEvents(sessionId: SessionId): Promise<SessionEventRecord[]>
 async filterEvents( sessionId: SessionId, filters: readonly SessionEventResultFilter[], ): Promise<SessionEventSearchDocument[]>
 
 /**
- * Read one session's complete current model surface from one corpus observation.
+ * Read one session's current model surface.
+ * A cold Session with a balanced stored window is validated and folded in
+ * bounded chunks without materializing its complete log; every other case,
+ * and any streaming failure, falls back to the complete corpus read.
  * @param sessionId - live-preferred session id to read.
  * @returns cloned header, current surface, and the last sequence number included in the raw-log capture.
  * @throws when source resolution fails or the session surface is invalid.

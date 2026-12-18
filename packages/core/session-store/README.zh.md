@@ -112,7 +112,7 @@ export function detached(data: SessionData): SessionInterface {
 
 `validateSessionLog(header, events?, inheritedEventCount?, eventState?, projections?)` 在不构造 Session 的前提下，以与构造相同的两阶段顺序和相同错误运行全部检查。无 `eventState` 时，它检查在验证前复制的借入 seed；指定 `detached` 或 `shared-frozen` 时，它就地校验并深度冻结接纳的头部，事件不再复制。Session 身份取自 `header.id`，且不会追加内存继承标记。`dsh-session` 的 `checkSessionLog` 运行头部、事件信封、序号与继承切点检查；surface 重放在构造 Session 或 `validateSessionLog` 时独立执行，因此含多处无效点的日志可能报告与逐事件交错检查不同的首个错误。
 
-`ctx.sessions.createStoredSurfaceValidator()` 会使用存储已注册的消息投影，在按递增块提供的完整存储日志上重放 surface 转换，保留当前 surface 事件体与请求头。导出的 `createStoredSurfaceValidator(projections, options?)` 工厂还接受 `{ compactSurfaceBodies: true }`：紧凑校验保留不含消息内容的事件外壳与请求头，仍然校验替换、工具结果重写、系统头保护与 developer 请求头引用，并在解释消息投影事件之前拒绝它，以便调用方以完整事件体重启。校验器检查 surface 元数据、替换、来源引用、消息投影转换与 developer 请求头引用，不需要完整日志常驻内存。它们不执行 `validateSessionLog` 的头部与事件信封检查；存储窗口读取方会校验每个块的记录，并使用校验器获得跨事件 surface 证明。
+`ctx.sessions.createStoredSurfaceValidator()` 会使用存储已注册的消息投影，在按递增块提供的完整存储日志上重放 surface 转换，保留当前 surface 事件体与请求头。其 `currentSurface()` 方法按折叠顺序返回这些保留事件，无需再次读取存储日志。导出的 `createStoredSurfaceValidator(projections, options?)` 工厂还接受 `{ compactSurfaceBodies: true }`：紧凑校验保留不含消息内容的事件外壳与请求头，仍然校验替换、工具结果重写、系统头保护与 developer 请求头引用，并在解释消息投影事件之前拒绝它，以便调用方以完整事件体重启。校验器检查 surface 元数据、替换、来源引用、消息投影转换与 developer 请求头引用，不需要完整日志常驻内存。它们不执行 `validateSessionLog` 的头部与事件信封检查；存储窗口读取方会校验每个块的记录，并使用校验器获得跨事件 surface 证明。
 
 <a id="append-and-derive"></a>
 

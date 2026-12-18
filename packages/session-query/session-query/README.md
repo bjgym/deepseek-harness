@@ -131,7 +131,7 @@ Cold observation never constructs a `Session` or appends a resume marker. With `
 
 ### Reads and traces
 
-`readSession` validates the log with `validateSessionLog` from `dsh-session-store`. `readSurface`, `listEvents`, and `traceEvent` share one `foldSurface` pass that classifies events as `current`, `shadowed`, or `log-only` and validates zero-based contiguous seqs, surface-marker eligibility, and replacement or citation integrity; any violation fails with `SESSION_QUERY_INVALID_SURFACE`. Traces are one-shot: session lineage reads the corpus once and walks parents and descendant trees deterministically, and event traces follow positional replacers to the final node while keeping cited-source links non-transitive.
+`readSession` validates the log with `validateSessionLog` from `dsh-session-store`. `readSurface`, `listEvents`, and `traceEvent` share the canonical `foldSurface` classification of events as `current`, `shadowed`, or `log-only` and validate zero-based contiguous seqs, surface-marker eligibility, and replacement or citation integrity; any violation fails with `SESSION_QUERY_INVALID_SURFACE`. For an eligible cold Session with a bounded stored window, `readSurface` validates the window in chunks and reads the retained current surface through the stored-surface validator instead of loading the complete log; unavailable windows, live handoffs, incomplete reads, and streaming validation failures fall back to the complete corpus fold. Traces are one-shot: session lineage reads the corpus once and walks parents and descendant trees deterministically, and event traces follow positional replacers to the final node while keeping cited-source links non-transitive.
 
 </details>
 
@@ -168,7 +168,7 @@ These limits define when this package is a poor fit or needs special operational
 
 - **No caller authorization** — this is trusted context-wide infrastructure; a model tool or UI must constrain which sessions its caller may inspect.
 - **No provider coordinator or fallback** — the service is abstract over search, so a composition must mount a concrete backend; there is no search-provider registry or fallback implementation.
-- **Exact reads replay whole logs** — `readSession`, `readSurface`, `filterEvents`, and event traces load and validate the complete logical log, so very large histories pay full inspection per call; `listSessions` stays lightweight.
+- **Exact reads replay whole logs** — `readSession`, `filterEvents`, and event traces load and validate the complete logical log, so very large histories pay full inspection per call; `readSurface` streams an eligible cold stored window and otherwise replays the complete log, and `listSessions` stays lightweight.
 - **Bounded history windows are optional and provider-limited** — current shipped provider support covers inline SQLite Sessions and current-format, unseeded Zstandard JSONL logs, including active writers' stored prefixes, but `openStoredHistoryWindow` deliberately serves only cold Sessions; it returns no window for live Sessions, other JSONL logs, archived SQLite Sessions, or torn tails. A window validates only the requested records by itself; `validateStoredHistorySurface` replays the complete pinned prefix for cross-event proof in bounded chunks.
 - **Literal text scan, not full-text search** — the `text` filter scans extracted documents with a regular expression and does not rank; ranked search requires the mounted backend.
 

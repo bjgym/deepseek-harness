@@ -1187,6 +1187,55 @@ describe('session-query exact reads', () => {
     })
   })
 
+  it('streams a cold current surface through a bounded stored window', async () => {
+    const stored = header('streamed-surface')
+    const append = (seq: number, text: string): SessionEvent => ({
+      type: 'user/message',
+      seq: SessionSeq(seq),
+      time: seq + 1,
+      data: createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }),
+      surfaceOp: 'append',
+    })
+    const replacement: SessionEvent = {
+      type: 'user/message',
+      seq: SessionSeq(1),
+      time: 2,
+      data: createUserMessage({
+        content: [{ type: 'text', text: 'replacement' }],
+        source: { kind: 'user' },
+      }),
+      surfaceOp: { op: 'replace', startSeq: SessionSeq(0), endSeq: SessionSeq(0) },
+      sourceEventSeqs: [SessionSeq(0)],
+    }
+    const events: SessionEvent[] = [
+      append(0, 'old'),
+      replacement,
+      ...Array.from({ length: 70 }, (_, index) => append(index + 2, `tail-${String(index)}`)),
+    ]
+    TestPersistence.reset([{ meta: stored, events }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    try {
+      const open = vi.spyOn(ctx.sessionPersistence, 'open')
+      const snapshot = await ctx.sessionQuery.readSurface(stored.id)
+
+      expect(open).not.toHaveBeenCalled()
+      expect(TestPersistence.windowOpenCalls).toBe(1)
+      expect(TestPersistence.windowCloseCalls).toBe(1)
+      expect(snapshot.session).toEqual(stored)
+      expect(snapshot.inheritedEventCount).toBe(0)
+      expect(snapshot.capturedThroughSeq).toBe(71)
+      expect(snapshot.events.map(event => event.seq))
+        .toEqual(Array.from({ length: 71 }, (_, index) => SessionSeq(index + 1)))
+      expect(snapshot.events[0]).toMatchObject({
+        type: 'user/message',
+        data: { content: [{ type: 'text', text: 'replacement' }] },
+      })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('returns a bounded detached raw-event window and validates the request', async () => {
     const ctx = await liveContext({ readWindowMax: 1 })
     const session = await createLiveSession(ctx, { id: brandString<SessionId>('window'), meta: { cwd: '/work' } })

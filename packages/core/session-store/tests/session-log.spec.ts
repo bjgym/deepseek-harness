@@ -10,7 +10,7 @@ import {
   buildSessionHeader, needsInheritedSeedMarker, SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq,
 } from '@deepseek-ai/dsh-session'
 import type { Session as SessionInterface, SessionEvent, SessionHeader, SessionId, SessionMessageProjection } from '@deepseek-ai/dsh-session'
-import { validateSessionLog } from '@deepseek-ai/dsh-session-store'
+import { foldSurface, validateSessionLog } from '@deepseek-ai/dsh-session-store'
 import { createStoredSurfaceValidator } from '../src/validation.ts'
 
 declare module '@deepseek-ai/dsh-session/types' {
@@ -328,6 +328,21 @@ describe('createStoredSurfaceValidator', () => {
       })
     }).toThrow('compact stored surface validation requires full bodies for message projection event "test/session-log-project"')
     expect(seen).toHaveLength(0)
+  })
+
+  it('exposes retained current surface events in fold order', () => {
+    const replacement: SessionEvent = {
+      ...user(1, 'replacement'),
+      surfaceOp: { op: 'replace', startSeq: SessionSeq(0), endSeq: SessionSeq(0) },
+      sourceEventSeqs: [SessionSeq(0)],
+    }
+    const events: SessionEvent[] = [user(0, 'source'), replacement, user(2, 'tail')]
+    const validator = createStoredSurfaceValidator()
+    for (const event of events) validator.validate(event)
+
+    expect(validator.currentSurface()).toEqual([replacement, events[2]])
+    expect(validator.currentSurface().map(event => event.seq))
+      .toEqual(foldSurface(events).nodes)
   })
 })
 
