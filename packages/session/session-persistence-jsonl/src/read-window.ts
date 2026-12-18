@@ -310,6 +310,8 @@ class ZstdJsonlReadWindow implements SessionReadWindow {
     length = Number.MAX_SAFE_INTEGER,
     options?: SessionHandleReadOptions,
   ): Promise<{ readonly eventState: 'detached'; readonly events: readonly SessionEvent[] }> {
+    // Both bounded windows mirror SessionHandle.read argument validation.
+    /* jscpd:ignore-start */
     if (this.closed) throw new SessionHandleClosedError(this.id, 'read')
     options?.signal?.throwIfAborted()
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
@@ -318,6 +320,7 @@ class ZstdJsonlReadWindow implements SessionReadWindow {
     const available = Math.max(0, this.eventCount - offset)
     const count = Math.min(length, available)
     if (count === 0) return { eventState: 'detached', events: [] }
+    /* jscpd:ignore-end */
     const end = offset + count
     const handle = await open(this.path, 'r')
     try {

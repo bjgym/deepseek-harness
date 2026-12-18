@@ -283,9 +283,12 @@ class ColdStreamSessionData implements ReadonlySessionData {
   }
 
   async fork(childId: SessionId, options: SessionForkOptions): Promise<SessionData> {
+    // Both storage-backed data views create the fork child through their bound service.
+    /* jscpd:ignore-start */
     const events = await this.readEvents(SessionLogOffset(0), SessionLogOffset(options.at + 1))
     const { header, options: creation } = buildForkCreation(this, childId, options, events)
     return await this.service.create(header, creation)
+    /* jscpd:ignore-end */
   }
 
   private eventUnavailable(seq: SessionSeq, detail = 'the event body is not resident in this cold observation'): never {
