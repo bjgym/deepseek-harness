@@ -176,6 +176,7 @@ class ColdStreamSessionData implements ReadonlySessionData {
   private closers: readonly SessionEvent[] = []
   private retained: SessionEvent[] | undefined = []
   private retainedBytes = 0
+  private closed = false
 
   constructor(
     header: SessionHeader,
@@ -194,6 +195,16 @@ class ColdStreamSessionData implements ReadonlySessionData {
   setClosers(closers: readonly SessionEvent[]): void {
     this.closers = closers
     for (const closer of closers) this.retainEvent(closer)
+  }
+
+  /**
+   * Close the backing read window once this view is no longer cached or leased.
+   * @returns completion of the idempotent window close.
+   */
+  async close(): Promise<void> {
+    if (this.closed) return
+    this.closed = true
+    await this.window.close()
   }
 
   /**
@@ -313,6 +324,14 @@ class ColdStreamSessionData implements ReadonlySessionData {
   }
 }
 
+/** Release a discarded or retired streaming view's read window. */
+function closeColdData(data: ReadonlySessionData): void {
+  if (!(data instanceof ColdStreamSessionData)) return
+  void data.close().catch((_closeError: unknown) => {
+    // The view is already discarded; its cleanup failure cannot change the caller's result.
+  })
+}
+
 /**
  * Builds point observations without a corpus listing preflight.
  *
@@ -375,7 +394,7 @@ export class SessionObservationReader {
       ) {
         // A state registered after this streaming entry was folded has no cell
         // and cannot fall back to a resident log; restream every live state.
-        this.cache.delete(sessionId)
+        this.retireCached(sessionId, entry)
         entry = undefined
       }
       if (entry === undefined) {
@@ -395,9 +414,17 @@ export class SessionObservationReader {
             { cause: error.cause },
           )
         }
-        throwIfObservationAborted(signal)
+        try {
+          throwIfObservationAborted(signal)
+        } catch (error: unknown) {
+          closeColdData(data)
+          throw error
+        }
         const attached = this.ctx.sessions.get(sessionId)
-        if (attached !== undefined) return this.live(attached, projectionMode)
+        if (attached !== undefined) {
+          closeColdData(data)
+          return this.live(attached, projectionMode)
+        }
         entry = {
           persistedEventCount: data.persistedEventCount ?? data.seq,
           persistenceIdentity: persistence.identity,
@@ -414,6 +441,7 @@ export class SessionObservationReader {
         // A unit stopped by a failed transition fails the read as its own fold did.
         if (projections !== undefined && 'error' in projections) throw projections.error
       } catch (error: unknown) {
+        if (this.cache.get(sessionId) !== entry) closeColdData(entry.data)
         throw new SessionQueryError(
           `failed to project session "${sessionId}": ${errorMessage(error)}`,
           'SESSION_QUERY_CORRUPT_SESSION',
@@ -581,6 +609,11 @@ export class SessionObservationReader {
           { cause: error },
         )
       }
+      if (this.missingStreamedState(data)) {
+        // A state registered while the stream was folding has no cell in this
+        // baseline; the complete read folds every state registered now.
+        return undefined
+      }
       retainedWindow = true
       return data
     } finally {
@@ -610,11 +643,30 @@ export class SessionObservationReader {
   /** Insert or replace the entry for one id, then evict past the capacity. */
   private store(sessionId: SessionId, entry: PreparedEntry): void {
     if (this.isUnderPressure()) return
-    // Replacing a stale revision only drops the map's reference; live leases
-    // keep the old entry alive through their own references.
-    this.cache.delete(sessionId)
+    const previous = this.cache.get(sessionId)
+    if (previous !== undefined && previous !== entry) this.retireCached(sessionId, previous)
     this.cache.set(sessionId, entry)
     this.evictPastCapacity(entry)
+  }
+
+  /**
+   * Remove one entry from the cache and release its streaming window when no
+   * lease pins it. A pinned entry closes when its last lease releases.
+   * @param sessionId - id whose cache mapping is removed.
+   * @param entry - exact cached entry being retired.
+   */
+  private retireCached(sessionId: SessionId, entry: PreparedEntry): void {
+    if (this.cache.get(sessionId) !== entry) return
+    this.cache.delete(sessionId)
+    if (entry.refs === 0) closeColdData(entry.data)
+  }
+
+  /**
+   * Close one entry's backing stream after it leaves the cache.
+   * @param entry - retired entry no longer reachable from the cache.
+   */
+  private closeEntry(entry: PreparedEntry): void {
+    closeColdData(entry.data)
   }
 
   /**
@@ -628,6 +680,7 @@ export class SessionObservationReader {
     for (const [id, candidate] of this.cache) {
       if (candidate === keep || candidate.refs > 0) continue
       this.cache.delete(id)
+      this.closeEntry(candidate)
       if (this.cache.size <= this.cacheCapacity) return
     }
   }
@@ -642,6 +695,7 @@ export class SessionObservationReader {
     for (const [id, entry] of this.cache) {
       if (entry.refs > 0) continue
       this.cache.delete(id)
+      this.closeEntry(entry)
       evicted += 1
     }
     return evicted
@@ -680,7 +734,10 @@ export class SessionObservationReader {
           if (disposed) return
           disposed = true
           entry.refs -= 1
-          if (entry.refs === 0) this.evictPastCapacity()
+          if (entry.refs === 0) {
+            if (this.cache.get(sessionId) === entry) this.evictPastCapacity()
+            else this.closeEntry(entry)
+          }
         },
       }
     }
