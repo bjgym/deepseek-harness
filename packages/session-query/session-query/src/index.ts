@@ -202,10 +202,9 @@ export abstract class SessionQueryEngine extends Service {
     const persistence = this.ctx.get('sessionPersistence')
     if (persistence === undefined) return undefined
     const window = await persistence.openReadWindow(sessionId, signal === undefined ? undefined : { signal })
-    signal?.throwIfAborted()
-    if (window === undefined) return undefined
     try {
       signal?.throwIfAborted()
+      if (window === undefined) return undefined
       if (this.ctx.sessions.get(sessionId) !== undefined
         || !await this.isStoredHistoryTailBalanced(window, signal)) {
         await window.close()
@@ -214,10 +213,12 @@ export abstract class SessionQueryEngine extends Service {
       signal?.throwIfAborted()
       return window
     } catch (error: unknown) {
-      try {
-        await window.close()
-      } catch (_closeFailed) {
-        // The window read or cancellation is the actionable cause; a close failure adds nothing.
+      if (window !== undefined) {
+        try {
+          await window.close()
+        } catch (_closeFailed) {
+          // The window read or cancellation is the actionable cause; a close failure adds nothing.
+        }
       }
       throw error
     }

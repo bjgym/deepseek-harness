@@ -1553,6 +1553,33 @@ describe('stored history windows', () => {
     }
   })
 
+  it('closes a stored window when the request aborts as the window opens', async () => {
+    const stored = header('stored-window-abort-after-open')
+    const events: SessionEvent[] = [
+      { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+      { type: 'turn/end', seq: SessionSeq(1), time: 2, data: { turn: 1, reason: { kind: 'completed' } } },
+    ]
+    TestPersistence.reset([{ meta: stored, events }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    try {
+      const controller = new AbortController()
+      const persistence = ctx.sessionPersistence
+      const open = persistence.openReadWindow.bind(persistence)
+      vi.spyOn(persistence, 'openReadWindow').mockImplementation(async (...args) => {
+        const window = await open(...args)
+        controller.abort()
+        return window
+      })
+      await expect(ctx.sessionQuery.openStoredHistoryWindow(stored.id, controller.signal))
+        .rejects.toMatchObject({ name: 'AbortError' })
+      expect(TestPersistence.windowOpenCalls).toBe(1)
+      expect(TestPersistence.windowCloseCalls).toBe(1)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('scans past one tail chunk before deciding an early turn is open', async () => {
     const stored = header('stored-deep-turn')
     const events: SessionEvent[] = [
