@@ -4,7 +4,9 @@ import { Context } from '@deepseek-ai/cordis'
 import { createToolResultMessage, createUserMessage, freezeMessage } from '@deepseek-ai/dsh-llm'
 import type { ToolCallId, ToolResultMessage } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset, SessionSeq, SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
-import type { SessionEvent, SessionHeader, SessionId as SessionIdType } from '@deepseek-ai/dsh-session'
+import type {
+  SessionEvent, SessionHeader, SessionId as SessionIdType, SessionMessageProjection,
+} from '@deepseek-ai/dsh-session'
 import { ReadonlyArraySessionData } from '@deepseek-ai/dsh-session-data'
 import type { SessionStateDefinition } from '@deepseek-ai/dsh-session-data'
 import SessionStore from '@deepseek-ai/dsh-session-store'
@@ -39,6 +41,24 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
     testObservedEvents: number
     testStoppedUnit: number
   }
+}
+
+declare module '@deepseek-ai/dsh-session/types' {
+  interface SessionEventMap {
+    'test/cold-projection': { readonly target: SessionSeq }
+  }
+}
+
+const projection: SessionMessageProjection<'test/cold-projection'> = {
+  type: 'test/cold-projection',
+  project(event, context) {
+    if (context.eventAt(event.data.target) === undefined) {
+      throw new Error('test projection target is not a current surface node')
+    }
+    return new Map([[event.data.target, createUserMessage({
+      content: [{ type: 'text', text: 'projected' }], source: { kind: 'user' },
+    })]])
+  },
 }
 
 /** Counts user-message events from the transition state. */
@@ -1464,6 +1484,65 @@ describe('SessionObservationReader streaming window lifecycle', () => {
       using observed = await new SessionObservationReader(ctx).read(meta.id)
       expect(observed.projections?.values.testColdMidFold).toBe(2)
       expect(counters.open).toBe(1)
+      expect(counters.windowClose).toBe(1)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('falls back to a complete read for a message projection and closes the streaming window', async () => {
+    const ctx = await readerContext()
+    try {
+      ctx.sessions.registerMessageProjection(projection)
+      const meta = header('window-message-projection')
+      const store = new Map([[meta.id, {
+        header: meta,
+        events: [
+          messageEvent(0, 'original'),
+          {
+            type: 'test/cold-projection', seq: SessionSeq(1), time: 2,
+            data: { target: SessionSeq(0) },
+          },
+        ],
+        revision: 'r1',
+      }]])
+      const counters: StubCounters = { stat: 0, open: 0, read: 0 }
+      ctx.provide('sessionPersistence', stubPersistence(store, counters, {
+        readWindow: { iterate: true },
+      }))
+      using observed = await new SessionObservationReader(ctx).read(meta.id, { projectionMode: 'all' })
+      expect(observed.source).toBe('prepared')
+      expect(observed.persistedEventCount).toBe(2)
+      expect(counters.open).toBe(1)
+      expect(counters.windowRead ?? 0).toBeGreaterThan(0)
+      expect(counters.windowClose).toBe(1)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('closes a streaming window when the observation aborts after the fold', async () => {
+    const ctx = await readerContext()
+    try {
+      const meta = header('window-abort')
+      const store = new Map([[meta.id, {
+        header: meta,
+        events: [messageEvent(0, 'slow')],
+        revision: 'r1',
+      }]])
+      const counters: StubCounters = { stat: 0, open: 0, read: 0 }
+      const controller = new AbortController()
+      ctx.provide('sessionPersistence', stubPersistence(store, counters, {
+        readWindow: {
+          iterate: true,
+          onChunk: () => { controller.abort(new Error('stop')) },
+        },
+      }))
+      await expect(new SessionObservationReader(ctx).read(meta.id, {
+        projectionMode: 'all',
+        signal: controller.signal,
+      })).rejects.toMatchObject({ code: 'SESSION_QUERY_ABORTED' })
+      expect(counters.open).toBe(0)
       expect(counters.windowClose).toBe(1)
     } finally {
       await ctx.fiber.dispose()
