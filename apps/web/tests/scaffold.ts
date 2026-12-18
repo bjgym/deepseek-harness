@@ -1579,15 +1579,22 @@ export async function seedSession(
   fixtureText: string,
   id: string,
   agentPreset?: string,
-  options: { readonly createdAt?: number } = {},
+  options: {
+    readonly createdAt?: number
+    /** Keep a crash-tail fixture ending inside an open turn instead of requiring a closed recording. */
+    readonly allowOpenTurn?: boolean
+  } = {},
 ): Promise<SessionId> {
   const decoded = parseSeedFixture(realizeSeedFixture(scaffold, fixtureText, id))
   const events = decoded.events
   if (events.length === 0) throw new Error('seed fixture has no events')
   const last = events[events.length - 1]!
   // An open final turn would be mutated by resume's crash repair on first
-  // open; a committed seed must be a closed recording.
-  if (last.type !== 'turn/end') throw new Error(`seed fixture must end in turn/end, got ${last.type}`)
+  // open; a committed seed must be a closed recording unless the scenario
+  // explicitly exercises crash repair.
+  if (last.type !== 'turn/end' && options.allowOpenTurn !== true) {
+    throw new Error(`seed fixture must end in turn/end, got ${last.type}`)
+  }
   const createdAt = options.createdAt ?? Date.now() - 60_000
   const meta: SessionHeader = {
     version: SESSION_FORMAT_VERSION,
