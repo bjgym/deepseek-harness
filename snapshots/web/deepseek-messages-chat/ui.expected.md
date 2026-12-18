@@ -6,7 +6,6 @@
   - button "打开右侧边栏"
   - tablist:
     - tab "对话" [selected]
-    - tab "摘要"
     - tab "轨迹"
   - button "更多会话视图"
 - text: 只回复 MESSAGES_WEB_READY，不调用工具。 {{clock}}
