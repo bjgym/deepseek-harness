@@ -39,6 +39,7 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
     testColdLateMessages: number
     testColdMidFold: number
     testObservedEvents: number
+    testProjectionRetryMessages: number
     testStoppedUnit: number
   }
 }
@@ -1502,6 +1503,11 @@ describe('SessionObservationReader streaming window lifecycle', () => {
         },
       }
       ctx.sessions.registerMessageProjection(recording)
+      await ctx.sessionProjections.register({
+        key: 'testProjectionRetryMessages', stateVersion: 1, stateSchema: z.number(), init: () => 0,
+        apply: (state: number, event: SessionEvent) => event.type === 'user/message' ? state + 1 : state,
+        wire: { viewSchema: z.number(), view: (state: number) => state },
+      })
       const meta = header('window-message-projection')
       const events: SessionEvent[] = [
         messageEvent(0, 'original'),
@@ -1527,6 +1533,7 @@ describe('SessionObservationReader streaming window lifecycle', () => {
         expect(counters.open).toBe(0)
         expect(counters.windowRead ?? 0).toBeGreaterThan(0)
         expect(seen).toEqual([SessionSeq(0)])
+        expect(observed.projections?.values.testProjectionRetryMessages).toBe(71)
       }
       expect(counters.windowClose ?? 0).toBe(0)
       await ctx.fiber.dispose()
