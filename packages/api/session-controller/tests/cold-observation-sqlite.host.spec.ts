@@ -7,7 +7,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   createAssistantMessage, createUserMessage, type ToolCallId,
 } from '@deepseek-ai/dsh-llm'
-import { SESSION_FORMAT_VERSION, SessionSeq } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import * as sqlitePersistence from '@deepseek-ai/dsh-session-persistence-sqlite'
@@ -91,5 +91,52 @@ describe('SQLite cold observation streaming', () => {
     } finally {
       await handle.close()
     }
+  })
+
+  it('serves a multi-chunk range from a long SQLite read window without opening the complete log', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-cold-sqlite-range-'))
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(sqlitePersistence, { root, compression: 'none' })
+    await ctx.plugin(PersistedSessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await installSessionReadTestServices(ctx)
+
+    const meta = header('sqlite-cold-long-range')
+    const stored: SessionEvent[] = []
+    for (let turn = 1; turn <= 100; turn += 1) {
+      stored.push(
+        { type: 'turn/start', seq: SessionSeq(stored.length), time: stored.length + 1, data: { turn } },
+        {
+          type: 'user/message',
+          seq: SessionSeq(stored.length + 1),
+          time: stored.length + 2,
+          data: createUserMessage({
+            content: [{ type: 'text', text: `turn ${String(turn)}` }],
+            source: { kind: 'user' },
+          }),
+          surfaceOp: 'append',
+        },
+        {
+          type: 'turn/end',
+          seq: SessionSeq(stored.length + 2),
+          time: stored.length + 3,
+          data: { turn, reason: { kind: 'completed' } },
+        },
+      )
+    }
+    await storeSession(ctx, meta, stored)
+    const open = vi.spyOn(ctx.sessionPersistence, 'open')
+    const openReadWindow = vi.spyOn(ctx.sessionPersistence, 'openReadWindow')
+
+    using observed = await ctx.sessionQuery.observeSession(meta.id, { projectionMode: 'all' })
+
+    expect(openReadWindow).toHaveBeenCalledOnce()
+    expect(open).not.toHaveBeenCalled()
+    expect(observed.persistedEventCount).toBe(stored.length)
+    expect(await observed.data.readEvents(SessionLogOffset(100), SessionLogOffset(250)))
+      .toEqual(stored.slice(100, 250))
   })
 })
