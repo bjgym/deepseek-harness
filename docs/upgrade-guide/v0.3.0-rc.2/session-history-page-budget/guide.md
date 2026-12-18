@@ -9,7 +9,7 @@ English | [中文](guide.zh.md)
 
 ## Change
 
-`@deepseek-ai/dsh-api-session-controller` now applies a soft `historyPageBytes` budget (4,194,304 bytes by default) to each Session history page and follow opening, including its metadata. Requests that would exceed the budget return fewer records and set `hasMore`; the cut can start at any record boundary and never splits an append-origin message source group. A replacement message's `sourceEventSeqs` lists the events it shadows, and those events are not one page group. A single over-budget record or append-origin source group still ships whole only while it stays within the separate hard `historyRecordBytes` ceiling ([hard record limit](../history-record-hard-limit/guide.md)); fixed follow metadata still ships whole. This affects callers that read Session history directly and assume a requested message window is returned in full.
+`@deepseek-ai/dsh-api-session-controller` now applies a soft `historyPageBytes` budget (4,194,304 bytes by default) to each Session history page and follow opening, including its metadata. Requests that would exceed the budget return fewer records and set `hasMore`; the cut can start at any record boundary and never splits an append-origin message source group. A replacement message's `sourceEventSeqs` lists the events it shadows, and those events are not one page group. A single over-budget record or append-origin source group still ships whole; fixed follow metadata still ships whole. This affects callers that read Session history directly and assume a requested message window is returned in full.
 
 ## Migration
 

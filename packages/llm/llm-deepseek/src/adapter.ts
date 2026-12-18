@@ -142,15 +142,6 @@ export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapt
           },
         )
         live.throwIfAborted()
-        const requestBytes = Buffer.byteLength(extensions.payload, 'utf8')
-        if (requestBytes > connection.maxRequestBytes) {
-          throw new LlmError(
-            `DeepSeek request body for provider "${options.provider}" model "${options.model}" is `
-            + `${requestBytes} bytes, exceeding maxRequestBytes ${connection.maxRequestBytes}`,
-            'REQUEST_TOO_LARGE',
-            { requestBytes, maxRequestBytes: connection.maxRequestBytes },
-          )
-        }
         const betas = [
           ...fileIds !== undefined && fileIds.size > 0 ? [MESSAGES_FILES_BETA] : [],
           ...body.messages.some(message => message.content.some(block => block.type === 'tool_addition' || block.type === 'tool_removal'))

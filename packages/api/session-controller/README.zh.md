@@ -74,7 +74,7 @@ Fork 将 `atSeq` 选定的含边界事件前缀（包括开放轮次内的截点
 
 `loadThrough(seq)` 在共享目标被覆盖或加载结束前私下保留较早页面，随后把成功取得的页面按顺序作为一次前插发布。历史加载期间实时事件仍然可见。后续页面失败时保留已成功取得的部分；历史窗口被替换时丢弃被替换窗口的暂存页面。普通 `loadOlder()` 准备并消费 Host 选取的一页；传入 `{ deferConsumption: true }` 时保留这一页，直到 `consumeOlder()` 同步发布。暂存页阻止重复普通请求，但不阻止实时事件。`historyLoadStatus` 区分 `idle`、`loading`、`pendingConsumption` 和 `error`；`loadingOlder` 从 `loading` 派生，包含 Turn 跳转。失败和无进展页面允许明确重试，不伪装成历史耗尽。`historyWasPartial` 在客户端 Session 生命周期内记住可见窗口曾不完整，重连保留，但不持久化呈现状态。
 
-Client 的首次 `follow`、重连首屏与 `loadOlder()` 至少请求 50 条以 append 方式追加的 `user/message` 和 `assistant/message` 事件，并向前跨过至少两个 `turn/start`，其中包含已加载窗口开头尚未补齐的轮次。Host 在首次同时满足两个下限的轮次开头停止；若先达到 500 条计数消息、历史已耗尽或配置的 `historyPageBytes` 编码字节预算，则立即返回。Steering 不增加轮次分界。区间内的其他事件随页返回，但不计入消息预算。分页和 follow 请求可选的 `turnWindow` 在 `maxMessages` 上限内指定这两个下限。`loadThrough()` 复用相同规则，仅将每页消息数下限设为 200；500 条上限不限制整次跳转。不带 `turnWindow` 的请求保留按消息对齐的分页方式。字节预算触发切页或 follow opening 时，切点可位于任意记录边界，但不会拆分以 append 方式追加消息的 source 组；replacement 消息的 `sourceEventSeqs` 列出它覆盖的范围，这些事件不与其组成同一页组。单条记录或以 append 方式追加消息的 source 组自身超出 `historyPageBytes` 时，仅在仍处于硬上限 `historyRecordBytes` 内才整条返回，`hasMore` 表示仍有更早记录。所选记录或 append-origin source 组超过该硬上限时，分页或 follow opening 以 `session/history-record-too-large` 失败；错误点名 Session、上限，以及是单条记录还是 source 组超限，绝不截断记录或缩短发送。
+Client 的首次 `follow`、重连首屏与 `loadOlder()` 至少请求 50 条以 append 方式追加的 `user/message` 和 `assistant/message` 事件，并向前跨过至少两个 `turn/start`，其中包含已加载窗口开头尚未补齐的轮次。Host 在首次同时满足两个下限的轮次开头停止；若先达到 500 条计数消息、历史已耗尽或配置的 `historyPageBytes` 编码字节预算，则立即返回。Steering 不增加轮次分界。区间内的其他事件随页返回，但不计入消息预算。分页和 follow 请求可选的 `turnWindow` 在 `maxMessages` 上限内指定这两个下限。`loadThrough()` 复用相同规则，仅将每页消息数下限设为 200；500 条上限不限制整次跳转。不带 `turnWindow` 的请求保留按消息对齐的分页方式。字节预算触发切页或 follow opening 时，切点可位于任意记录边界，但不会拆分以 append 方式追加消息的 source 组；replacement 消息的 `sourceEventSeqs` 列出它覆盖的范围，这些事件不与其组成同一页组。单条记录或以 append 方式追加消息的 source 组自身超出 `historyPageBytes` 时仍整条返回，`hasMore` 表示仍有更早记录。
 
 普通冷 Session 的历史页会先尝试 `ctx.sessionQuery.openStoredHistoryWindow`。提供方能够提供固定窗口、Session 仍未实时且已存尾部平衡时，切页会在有界范围上复用相同的消息、轮次和字节规则；实时 Session、不支持的表示，以及超出固定窗口的切点，改用 observation 路径。所选记录携带跨事件 surface 或 projection 元数据时，会通过 `ctx.sessionQuery.validateStoredHistorySurface` 针对完整固定前缀进行校验；校验失败时同样回退到 observation 路径。当前 JSONL 提供方为当前格式、未 seeded、Zstandard 编码的日志提供窗口，包括活跃写入者的已持久化前缀，但撕裂尾部仍会回退；冷历史页仍要求 Session 本身处于冷状态。存储窗口无法提供页面后，以及实时历史页和 Follow opening 中，Host 通过已取得 observation 数据上的固定范围窗口生成页面；所选记录携带跨事件 surface 或 projection 元数据时，会通过同一校验器流式校验固定前缀，范围读取不可用或校验失败时回退到按固定切点通过 observation 数据执行的完整读取。Follow opening 获取精确 observation；符合条件的当前未 seeded 冷日志通过有限已存读取折叠其投影基线与 surface 校验，而不物化日志；不可用窗口、message-projection 事件，以及缓存流式基线之后登记的状态使用完整 observation。该 observation 继续作为缺失、损坏、投影与不可读范围的兜底权威。
 
@@ -111,7 +111,6 @@ GUI 模型选择要求确切提供方／模型对出现在可用目录中；不�
 |---|---:|---|
 | `listWorkSliceMs` | `16` | 列表工作时间片，单位为毫秒，取正整数；在完整条目之间检查 |
 | `historyPageBytes` | `4194304` | 历史页或 follow opening 的软编码字节预算，包含元数据；切点可位于任意记录边界，但不拆分以 append 方式追加消息的 source 组 |
-| `historyRecordBytes` | `33554432` | 单条历史记录或 append-origin source 组的硬编码字节上限；超过时以 `session/history-record-too-large` 失败，而不是发送超大记录 |
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-api-session-controller)是所有受支持字段及其 JSDoc 的完整来源。
 
@@ -136,7 +135,7 @@ Blockquote 作为普通 prompt 文本传递，不携带 quote 元数据。本地
 
 - 单个摘要、查询提供方自身的枚举、最终排序和响应序列化都可能超出列表时间片目标；它不是 Host 延迟的硬上限。
 - 图片字节上限不校验解码后的尺寸或像素数。
-- `historyPageBytes` 是软页预算。单条记录或以 append 方式追加消息的 source 组自身超出它时，仅在仍处于硬上限 `historyRecordBytes` 内才整条返回；超过该硬上限时返回 `session/history-record-too-large`。replacement 消息的 `sourceEventSeqs` 列表不构成同一页组；follow 的固定字段（header、projections 与 assistant stream 基线）不拆分。硬上限在所选页面读取完成后检查，因此崩溃规模的记录仍可能先被 Host 读取器物化，然后才返回错误。
+- `historyPageBytes` 是软页预算。单条记录或以 append 方式追加消息的 source 组自身超出它时仍整条返回。replacement 消息的 `sourceEventSeqs` 列表不构成同一页组；follow 的固定字段（header、projections 与 assistant stream 基线）不拆分。
 - 默认 Chat 打开仍加载一个有界原始历史页，Follow opening 为精确 projection baseline 获取 observation（符合条件的冷日志通过有限已存读取进行流式处理）；省略原始 conversation facet 同时保留实时输出的打开模式仍延期。
 - follow 恢复失败会对调用方可见，而不会无限重试。
 - 浏览器原始字节上传使用一次不带断点续传偏移的流式 HTTP 请求；重试会从第零字节重新传输整个文件。

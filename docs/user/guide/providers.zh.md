@@ -243,7 +243,7 @@ Pi-ai 的 `input` 接受 `text` 和 `image`，且只作用于该模型。显式�
 - **获取可用模型返回 401**：检查密钥。模型发现按提供商的 API 协议请求对应的列表端点：两种 OpenAI 协议用 Bearer 密钥请求 `GET {baseURL}/models`，Anthropic Messages 用 `x-api-key` 请求 `GET /v1/models`，Gemini API 用 `x-goog-api-key` 请求 `GET {baseURL}/models`。对于不提供列表端点的服务，请手动输入模型。
 - **获取可用模型提示既没有 `data` 数组也没有 `models` 对象**：端点返回的列表格式不在探测的读取范围内。请手动输入模型。
 - **密钥与地址都正确，网关却拒绝每一个请求**：它的请求形状与 OpenAI 不同。先在 `openai-completions` 路由上设 `compat.maxTokensField: max_tokens`，在 Responses 路由上设 `compat.supportsDeveloperRole: false`。
-- **`REQUEST_TOO_LARGE`**：完整序列化请求（系统提示词、工具、图片与消息）超过路由的 `maxRequestBytes`（默认 32 MiB）。请求在任何提供方调用前被本地拒绝，默认重试策略不会重试。请把 `cordis.patch.yml` 中该提供方路由的 `maxRequestBytes` 设为不超过网关完整请求体上限；摘要请求报告 `REQUEST_TOO_LARGE` 时，压缩会收缩其摘要范围。
+- **`REQUEST_TOO_LARGE`**：适配器或提供方报告完整序列化请求（系统提示词、工具、图片与消息）超过其上限。DSH 不设置本地请求体字节上限；提供方报告的尺寸失败不会被默认重试策略重试。摘要请求报告该 code 时，压缩会收缩其摘要范围。
 - **只有推理模型失败**：在 Responses 路由上，pi-ai 把它们的系统提示词以 `developer` 角色发出，而网关拒绝该角色；设 `compat.supportsDeveloperRole: false`。`api.openai.com` 以外的 `openai-completions` 路由发送 `system`；网关要求 `developer` 时设 `compat.supportsDeveloperRole: true`。
 - **手动录入的模型没有推理等级菜单**：该模型没有声明任何等级。在该模型的**模型选项**中打开**推理等级**，或在 `cordis.patch.yml` 中给该模型加上 `reasoningEfforts`。
 - **请求因模型拒绝 `none` 或关闭思考而失败**：该模型声明了 `off`，但不支持关闭思考。在**模型选项**中删除它的 Off 行，或从它的 `reasoningEfforts` 中删除 `off`。然后在模型选择器里为该模型重新选择一个推理等级：之前选过的 Off 仍然保存着，替换之前请求会以 `UNSUPPORTED_REASONING_EFFORT` 失败。

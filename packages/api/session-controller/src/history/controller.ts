@@ -9,7 +9,7 @@ import type {
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import {
-  DEFAULT_HISTORY_PAGE_BYTES, DEFAULT_HISTORY_RECORD_BYTES, DEFAULT_MAX_MESSAGES, assertHistoryRecordLimit,
+  DEFAULT_HISTORY_PAGE_BYTES, DEFAULT_MAX_MESSAGES,
   historyRecordBudget, paginate, pageRecords, entryFor,
   addressId, validateHistoryWindow, validateAddress, rejectNotFound, historyFromStoredWindow, storedHistoryCursor,
 } from '../history.ts'
@@ -34,12 +34,10 @@ export class HistoryController {
   /**
    * @param ctx - Host context carrying Session reads and projections.
    * @param historyPageBytes - soft encoded-byte budget for one history page or follow opening.
-   * @param historyRecordBytes - hard encoded-byte ceiling for one record or append-origin source group.
    */
   constructor(
     private readonly ctx: Context,
     private readonly historyPageBytes: number = DEFAULT_HISTORY_PAGE_BYTES,
-    private readonly historyRecordBytes: number = DEFAULT_HISTORY_RECORD_BYTES,
   ) {
     this.streamsListener = new SessionAssistantStreamsListener(this.ctx)
   }
@@ -51,16 +49,6 @@ export class HistoryController {
    */
   recordBudget(frameWithEmptyRecordsBytes: number): number {
     return historyRecordBudget(this.historyPageBytes, frameWithEmptyRecordsBytes)
-  }
-
-  /**
-   * Reject a selected page or follow opening whose record or append-origin
-   * source group exceeds this controller's hard ceiling.
-   * @param page - selected history records.
-   * @param sessionId - Session being read.
-   */
-  assertRecordLimit(page: SessionEventsPage, sessionId: SessionId): void {
-    assertHistoryRecordLimit(page.records, this.historyRecordBytes, sessionId)
   }
 
   /**
@@ -87,7 +75,6 @@ export class HistoryController {
           signal,
           window => this.ctx.sessionQuery.validateStoredHistorySurface(window, signal),
         )
-        this.assertRecordLimit(page, addressId(request.address))
         return page
       })
     } catch (error: unknown) {
@@ -143,7 +130,6 @@ export class HistoryController {
       }
       if (signal.aborted) throw cancelledHistoryRead(signal.reason)
       if (page === undefined || this.ctx.sessions.get(sessionId) !== undefined) return undefined
-      this.assertRecordLimit(page, sessionId)
       return page
     } finally {
       await window.close()

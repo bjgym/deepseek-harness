@@ -1058,108 +1058,43 @@ describe('Session history raw journal', () => {
     }
   })
 
-  it('allows a record at the configured hard ceiling', async () => {
+  it('ships a record larger than historyPageBytes whole', async () => {
     const { ctx } = await harness()
     onTestFinished(() => ctx.fiber.dispose())
+    const historyPageBytes = 1_024
+    const remote = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'p', model: 'm' }),
+      cwd: '/tmp',
+      historyPageBytes,
+    })
     const session = await createLiveSession(ctx, {
-      id: brandString<SessionId>('journal-record-exact-limit'),
+      id: brandString<SessionId>('journal-record-over-page-budget'),
       meta: { cwd: '/workspace' },
     })
     session.append('turn/start', { turn: 1 })
     appendUserText(session, 'prompt')
     const assistant = appendAssistantText(session, 'x'.repeat(50_000), 1)
-    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-    const recordBytes = Buffer.byteLength(JSON.stringify({ type: 'event', event: assistant }), 'utf8')
-    const remote = await createSessionTestRemote(ctx, {
-      defaultModelSelection: () => ({ provider: 'p', model: 'm' }),
-      cwd: '/tmp',
-      historyRecordBytes: recordBytes,
-    })
+
+    const address = { kind: 'session' as const, sessionId: session.id }
     const response = await remote.page({
-      address: { kind: 'session', sessionId: session.id },
+      address,
       throughSeq: session.seq - 1,
       maxMessages: 500,
     })
-    if (!response.ok) throw new Error('expected the exact record limit to pass')
+    if (!response.ok) throw new Error('expected a history page')
     expect(response.value.records.some(record => record.event.seq === assistant.seq)).toBe(true)
-  })
+    expect(Buffer.byteLength(JSON.stringify(response.value), 'utf8')).toBeGreaterThan(historyPageBytes)
 
-  it('rejects an oversized record from a page and follow opening without truncating history', async () => {
-    const { ctx } = await harness()
-    onTestFinished(() => ctx.fiber.dispose())
-    const session = await createLiveSession(ctx, {
-      id: brandString<SessionId>('journal-record-hard-limit'),
-      meta: { cwd: '/workspace' },
-    })
-    session.append('turn/start', { turn: 1 })
-    appendUserText(session, 'prompt')
-    const assistant = appendAssistantText(session, 'x'.repeat(50_000), 1)
-    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-    const recordBytes = Buffer.byteLength(JSON.stringify({ type: 'event', event: assistant }), 'utf8')
-    const limit = recordBytes - 1
-    const remote = await createSessionTestRemote(ctx, {
-      defaultModelSelection: () => ({ provider: 'p', model: 'm' }),
-      cwd: '/tmp',
-      historyRecordBytes: limit,
-    })
-    const response = await remote.page({
-      address: { kind: 'session', sessionId: session.id },
-      throughSeq: session.seq - 1,
-      maxMessages: 500,
-    })
-    expect(response).toMatchObject({
-      ok: false,
-      error: {
-        code: 'session/history-record-too-large',
-        details: { sessionId: session.id, maxBytes: limit, kind: 'record' },
-      },
-    })
     const abort = new AbortController()
-    const iterator = remote.follow({
-      address: { kind: 'session', sessionId: session.id },
-      maxMessages: 500,
-    }, abort.signal)[Symbol.asyncIterator]()
-    await expect(iterator.next()).rejects.toMatchObject({
-      code: 'session/history-record-too-large',
-      details: { sessionId: session.id, maxBytes: limit, kind: 'record' },
-    })
-    abort.abort()
-    await iterator.return?.(undefined)
-  })
-
-  it('rejects an oversized append-origin source group even when each record fits individually', async () => {
-    const { ctx } = await harness()
-    onTestFinished(() => ctx.fiber.dispose())
-    const session = await createLiveSession(ctx, {
-      id: brandString<SessionId>('journal-source-group-hard-limit'),
-      meta: { cwd: '/workspace' },
-    })
-    const source = session.append('request/context', { provider: 'p', model: 'm' })
-    const laterSource = session.append('request/context', { provider: 'p', model: 'm' })
-    const message = session.append('user/message', createUserMessage({
-      content: [{ type: 'text', text: 'grouped source' }],
-      source: { kind: 'user' },
-    }), { sourceEventSeqs: [source.seq, laterSource.seq], surfaceOp: 'append' })
-    const recordBytes = [source, laterSource, message].map(event =>
-      Buffer.byteLength(JSON.stringify({ type: 'event', event }), 'utf8'))
-    const limit = Math.max(...recordBytes)
-    const limited = await createSessionTestRemote(ctx, {
-      defaultModelSelection: () => ({ provider: 'p', model: 'm' }),
-      cwd: '/tmp',
-      historyRecordBytes: limit,
-    })
-    const response = await limited.page({
-      address: { kind: 'session', sessionId: session.id },
-      throughSeq: message.seq,
-      maxMessages: 1,
-    })
-    expect(response).toMatchObject({
-      ok: false,
-      error: {
-        code: 'session/history-record-too-large',
-        details: { sessionId: session.id, maxBytes: limit, kind: 'source-group' },
-      },
-    })
+    const stream = remote.follow({ address, maxMessages: 500 }, abort.signal)[Symbol.asyncIterator]()
+    try {
+      const opening = await stream.next()
+      if (opening.done || opening.value.type !== 'snapshot') throw new Error('expected a follow opening')
+      expect(opening.value.records.some(record => record.event.seq === assistant.seq)).toBe(true)
+    } finally {
+      abort.abort()
+      await stream.return?.(undefined)
+    }
   })
 
   it('keeps an earlier declared source on the same message-aligned page', async () => {

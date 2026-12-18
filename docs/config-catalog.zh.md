@@ -286,13 +286,6 @@ export interface Config {
    * @default 4194304
    */
   readonly historyPageBytes?: number
-  /**
-   * Hard encoded-byte ceiling for one history record or append-origin source group. A page or
-   * opening containing a record or group above it fails with `session/history-record-too-large`
-   * instead of shipping the oversized record whole; Session history is never truncated to fit.
-   * @default 33554432
-   */
-  readonly historyRecordBytes?: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-api-session-controller -->
@@ -3056,12 +3049,6 @@ export interface PiAiProviderProfile {
   websocketConnectTimeoutMs?: number
   /** Maximum provider idle time while one stream read is outstanding. */
   streamIdleTimeoutMs?: number
-  /**
-   * Maximum serialized JSON request-body bytes accepted before provider dispatch.
-   * The limit covers the complete provider payload (system prompt, tools, images,
-   * and message JSON); exceedance fails with `REQUEST_TOO_LARGE` without a request.
-   */
-  maxRequestBytes?: number
   /**
    * Maximum base64-encoded image payload per request. When a request's
    * accumulated images exceed it, the oldest images are replaced by text

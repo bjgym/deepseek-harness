@@ -65,7 +65,6 @@ export class WebController {
       signal,
       window => this.ctx.sessionQuery.validateStoredHistorySurface(window, signal),
     )
-    this.historyController.assertRecordLimit(openingPage, sessionId)
     const opening: SessionFollowFrame = {
       ...snapshotBase,
       ...openingPage,

@@ -90,9 +90,9 @@ export interface LlmErrorOptions extends ErrorOptions {
   requestId?: ProviderRequestId
   /** Positive count of additional oldest retained image occurrences to offload; only with `IMAGE_OFFLOAD_REQUIRED`. */
   offloadImages?: number
-  /** Serialized request-body bytes; only with `REQUEST_TOO_LARGE`. */
+  /** Serialized request-body bytes reported with `REQUEST_TOO_LARGE`. */
   requestBytes?: number
-  /** Configured request-body byte limit; only with `REQUEST_TOO_LARGE`. */
+  /** Serialized request-body byte limit reported with `REQUEST_TOO_LARGE`. */
   maxRequestBytes?: number
 }
 
@@ -838,14 +838,6 @@ export class LlmRuntime extends TypertRemoteService {
         'INVALID_MODEL_MAX_TOKENS',
       )
     }
-    const maxRequestBytes = resolved.maxRequestBytes
-    if (maxRequestBytes !== undefined
-      && (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes <= 0)) {
-      throw new LlmError(
-        `adapter returned invalid maxRequestBytes for provider "${provider}" model "${model}"`,
-        'INVALID_MODEL_INFO',
-      )
-    }
     const info: LlmResolvedModelInfo = {
       provider,
       id: model,
@@ -854,7 +846,6 @@ export class LlmRuntime extends TypertRemoteService {
       ...inputModalities === undefined ? {} : { inputModalities },
       ...context === undefined ? {} : { context: { contextWindow: context.contextWindow } },
       ...defaultMaxTokens === undefined ? {} : { defaultMaxTokens },
-      ...maxRequestBytes === undefined ? {} : { maxRequestBytes },
       ...resolved.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: resolved.systemPromptUpdate },
       ...resolved.toolUpdate === undefined ? {} : { toolUpdate: resolved.toolUpdate },
     }
