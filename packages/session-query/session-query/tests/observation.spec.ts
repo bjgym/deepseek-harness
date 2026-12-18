@@ -1584,6 +1584,45 @@ describe('SessionObservationReader streaming window lifecycle', () => {
     }
     expect(counters.windowClose).toBe(2)
   })
+
+  it('does not cache a streaming window that completes after the reader disposes', async () => {
+    const ctx = await readerContext()
+    const meta = header('window-owner-dispose-inflight')
+    const store = new Map([[meta.id, {
+      header: meta,
+      events: [messageEvent(0, 'late')],
+      revision: 'r1',
+    }]])
+    const counters: StubCounters = { stat: 0, open: 0, read: 0 }
+    let entered!: () => void
+    let release!: () => void
+    const atChunk = new Promise<void>((resolve) => { entered = resolve })
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    ctx.provide('sessionPersistence', stubPersistence(store, counters, {
+      readWindow: {
+        iterate: true,
+        onChunk: async () => {
+          entered()
+          await gate
+        },
+      },
+    }))
+    const reader = new SessionObservationReader(ctx)
+    try {
+      const pending = reader.read(meta.id)
+      await atChunk
+      await reader.dispose()
+      release()
+      {
+        using observed = await pending
+        expect(observed.source).toBe('prepared')
+      }
+      expect(counters.windowClose ?? 0).toBe(1)
+    } finally {
+      release()
+      await ctx.fiber.dispose()
+    }
+  })
 })
 
 describe('SessionObservationReader Session data', () => {

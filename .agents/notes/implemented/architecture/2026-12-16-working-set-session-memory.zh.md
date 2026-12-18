@@ -26,7 +26,7 @@ append-only 的持久 Session 日志仍然是完整权威。Host 内存是工作
 
 `SessionPersistence.openReadWindow` 返回固定在一个 header、继承 cut 与已存事件计数上的窗口；后端无法服务时返回 `undefined`。打开不获取写所有权，也不物化完整日志；之后表示形式变化会使读取以 `SessionReadWindowUnavailableError` 拒绝。JSONL provider 服务 current-format、未 seed、Zstandard 编码的日志，包括活跃写者的持久前缀，并对 torn tail 与历史 generation 回退。SQLite 直接服务内联行，不做 read-open 预热，并拒绝已归档行。
 
-人类历史页走 `HistoryController.events`。普通冷 Session 首先尝试钉住的已存窗口；有界反向读取沿用现有的消息、Turn、source 组与编码字节切分规则，并跨块读取以补齐 source 组。需要跨事件 surface 或 projection 校验的记录，在钉住前缀上使用 `validateStoredHistorySurface`。不可用窗口、校验失败、活跃 Session 与不支持的产物回退到完整 observation 路径；它们绝不产生缩短的页面。Follow opening 获取精确 observation；对具有有限读取窗口的当前未 seeded 日志，该观察在流式读取期间折叠每个活跃状态与 surface，而不物化日志，并且只在事件图的估算大小不超过固定上限时保留事件体。message-projection 事件、不可用窗口、折叠进行期间登记的状态，以及缓存流式基线之后登记的状态会回退到完整读取。流式观察拥有其读取窗口：上下文销毁、淘汰、替换、迟到状态重流或未缓存租约结束会关闭它；被钉住的条目保持窗口打开直到最后一个租约释放，被实时接入或中止丢弃的流立即关闭。Follow 随后在该 observation 上通过钉住范围窗口切出 opening 记录。`HistoryController` 把 `historyPageBytes` 用作软预算：固定 follow 字段绝不拆分，单条记录或 append-origin source 组超出预算时整体发送。
+人类历史页走 `HistoryController.events`。普通冷 Session 首先尝试钉住的已存窗口；有界反向读取沿用现有的消息、Turn、source 组与编码字节切分规则，并跨块读取以补齐 source 组。需要跨事件 surface 或 projection 校验的记录，在钉住前缀上使用 `validateStoredHistorySurface`。不可用窗口、校验失败、活跃 Session 与不支持的产物回退到完整 observation 路径；它们绝不产生缩短的页面。Follow opening 获取精确 observation；对具有有限读取窗口的当前未 seeded 日志，该观察在流式读取期间折叠每个活跃状态与 surface，而不物化日志，并且只在事件图的估算大小不超过固定上限时保留事件体。message-projection 事件、不可用窗口、折叠进行期间登记的状态，以及缓存流式基线之后登记的状态会回退到完整读取。流式观察拥有其读取窗口：上下文销毁、淘汰、替换、迟到状态重流或未缓存租约结束会关闭它；被钉住的条目保持窗口打开直到最后一个租约释放，被实时接入或中止丢弃的流立即关闭。在所属上下文销毁后才完成的基线不会被缓存；返回的租约释放时会关闭其窗口。Follow 随后在该 observation 上通过钉住范围窗口切出 opening 记录。`HistoryController` 把 `historyPageBytes` 用作软预算：固定 follow 字段绝不拆分，单条记录或 append-origin source 组超出预算时整体发送。
 
 ### 软内存压力
 

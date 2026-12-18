@@ -342,10 +342,12 @@ function closeColdData(data: ReadonlySessionData): void {
  * entries pinned by active leases survive eviction and replacement — a lease's
  * cut stays valid for the lease lifetime even after a newer revision lands.
  * Disposing the owning context clears the cache and closes unpinned streaming
- * windows; pinned windows close when their last lease releases.
+ * windows; pinned windows close when their last lease releases, and a read
+ * completing after disposal is returned without being cached.
  */
 export class SessionObservationReader {
   private readonly cache = new Map<SessionId, PreparedEntry>()
+  private disposed = false
 
   /**
    * @param ctx - context carrying Session and optional persistence/projection services.
@@ -646,7 +648,7 @@ export class SessionObservationReader {
 
   /** Insert or replace the entry for one id, then evict past the capacity. */
   private store(sessionId: SessionId, entry: PreparedEntry): void {
-    if (this.isUnderPressure()) return
+    if (this.disposed || this.isUnderPressure()) return
     const previous = this.cache.get(sessionId)
     if (previous !== undefined && previous !== entry) this.retireCached(sessionId, previous)
     this.cache.set(sessionId, entry)
@@ -706,10 +708,12 @@ export class SessionObservationReader {
   }
 
   /**
-   * Release cached streaming windows when the owning context disposes.
-   * Unpinned entries close now; a pinned entry closes when its last lease releases.
+   * Discard cached observations and close unpinned streaming windows.
+   * The owning context calls this automatically; a pinned window closes when its last lease releases.
+   * @returns completion of the immediate window closes.
    */
-  private async dispose(): Promise<void> {
+  async dispose(): Promise<void> {
+    this.disposed = true
     const entries = [...this.cache.values()]
     this.cache.clear()
     await Promise.all(entries.map(async (entry) => {
