@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { Context } from '@deepseek-ai/cordis'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createToolResultMessage, createUserMessage, freezeMessage } from '@deepseek-ai/dsh-llm'
+import type { ToolCallId, ToolResultMessage } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset, SessionSeq, SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader, SessionId as SessionIdType } from '@deepseek-ai/dsh-session'
 import { ReadonlyArraySessionData } from '@deepseek-ai/dsh-session-data'
@@ -75,6 +76,54 @@ function interruptedLog(text: string): SessionEvent[] {
   return [
     { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
     messageEvent(1, text),
+  ]
+}
+
+/** A balanced log with a tool result, its replacement, and a surface replacement. */
+function toolReplacementLog(): SessionEvent[] {
+  const callId = brandString<ToolCallId>('cold-tool')
+  const toolResult = createToolResultMessage({
+    callId, content: [{ type: 'text', text: 'full output' }], isError: false,
+  })
+  return [
+    { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+    messageEvent(1, 'run the tool'),
+    { type: 'step/start', seq: SessionSeq(2), time: 3, data: { turn: 1, step: 1 } },
+    {
+      type: 'tool/call', seq: SessionSeq(3), time: 4,
+      data: { turn: 1, step: 1, callId, name: 'read', arguments: '{}' },
+    },
+    {
+      type: 'tool/result', seq: SessionSeq(4), time: 5,
+      data: { turn: 1, step: 1, message: toolResult },
+      surfaceOp: 'append',
+    },
+    { type: 'step/end', seq: SessionSeq(5), time: 6, data: { turn: 1, step: 1 } },
+    { type: 'turn/end', seq: SessionSeq(6), time: 7, data: { turn: 1, reason: { kind: 'completed' } } },
+    { type: 'turn/start', seq: SessionSeq(7), time: 8, data: { turn: 2 } },
+    { type: 'step/start', seq: SessionSeq(8), time: 9, data: { turn: 2, step: 1 } },
+    {
+      type: 'tool/result', seq: SessionSeq(9), time: 10,
+      data: {
+        turn: 1, step: 1,
+        message: freezeMessage<ToolResultMessage>({
+          ...toolResult,
+          content: [{ type: 'text', text: 'pruned' }],
+        }),
+      },
+      surfaceOp: { op: 'replace', startSeq: SessionSeq(4), endSeq: SessionSeq(4) },
+      sourceEventSeqs: [SessionSeq(4)],
+    },
+    {
+      type: 'user/message', seq: SessionSeq(10), time: 11,
+      data: createUserMessage({
+        content: [{ type: 'text', text: 'summary' }], source: { kind: 'user' },
+      }),
+      surfaceOp: { op: 'replace', startSeq: SessionSeq(1), endSeq: SessionSeq(9) },
+      sourceEventSeqs: [SessionSeq(1), SessionSeq(9)],
+    },
+    { type: 'step/end', seq: SessionSeq(11), time: 12, data: { turn: 2, step: 1 } },
+    { type: 'turn/end', seq: SessionSeq(12), time: 13, data: { turn: 2, reason: { kind: 'completed' } } },
   ]
 }
 
@@ -1030,6 +1079,55 @@ describe('SessionObservationReader cold projections', () => {
       expect(streamed.counters.open).toBe(0)
       expect(streamed.counters.windowRead).toBeGreaterThan(0)
       expect(baseline.counters.open).toBe(1)
+    },
+  )
+
+  it.each([true, false])(
+    'streams tool-result and surface replacements with exact projections (iterate=%s)',
+    async (iterate) => {
+      const events = toolReplacementLog()
+      const observe = async (stream: boolean) => {
+        const ctx = await readerContext()
+        try {
+          await ctx.sessionProjections.register({
+            key: 'testColdEarlyMessages', stateVersion: 1, stateSchema: z.number(), init: () => 0,
+            apply: (state: number, event) => event.type === 'user/message' ? state + 1 : state,
+            wire: { viewSchema: z.number(), view: (state: number) => state },
+          })
+          await ctx.sessionData.register({
+            key: 'streamedObservedToolResults', init: () => 0,
+            apply: (state: number, event) => event.type === 'tool/result' ? state + 1 : state,
+          })
+          const meta = header(`cold-window-replacement-${stream ? `stream-${String(iterate)}` : 'full'}`)
+          const store = new Map([[meta.id, { header: meta, events, revision: 'r1' }]])
+          const counters: StubCounters = { stat: 0, open: 0, read: 0 }
+          ctx.provide('sessionPersistence', stubPersistence(
+            store,
+            counters,
+            stream ? { readWindow: { iterate } } : {},
+          ))
+          using observed = await new SessionObservationReader(ctx).read(meta.id)
+          return {
+            events: await observed.data.readEvents(),
+            legacyEvents: observed.events.map(event => event.type),
+            projections: observed.projections,
+            toolResults: observed.data.getState('streamedObservedToolResults')?.value,
+            seq: observed.data.seq,
+          }
+        } finally {
+          await ctx.fiber.dispose()
+        }
+      }
+
+      const baseline = await observe(false)
+      const streamed = await observe(true)
+      expect(streamed).toEqual(baseline)
+      expect(streamed.toolResults).toBe(2)
+      expect(streamed.events[10]).toMatchObject({
+        type: 'user/message',
+        data: { content: [{ type: 'text', text: 'summary' }] },
+        surfaceOp: { op: 'replace' },
+      })
     },
   )
 
