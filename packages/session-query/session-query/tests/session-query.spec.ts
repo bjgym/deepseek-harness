@@ -1236,6 +1236,73 @@ describe('session-query exact reads', () => {
     }
   })
 
+  it('streams a cold current surface across a stored message projection', async () => {
+    const stored = header('streamed-surface-projection')
+    const seen: string[] = []
+    const projection: SessionMessageProjection<'test/compact-projection'> = {
+      type: 'test/compact-projection',
+      project: (_event, context) => {
+        const source = context.eventAt(SessionSeq(0))
+        if (source?.type === 'user/message') {
+          seen.push(source.data.content
+            .filter(block => block.type === 'text')
+            .map(block => block.type === 'text' ? block.text : '')
+            .join(''))
+        }
+        return new Map()
+      },
+    }
+    const events: SessionEvent[] = [
+      {
+        type: 'user/message',
+        seq: SessionSeq(0),
+        time: 1,
+        data: createUserMessage({
+          content: [{ type: 'text', text: 'projection source body' }],
+          source: { kind: 'user' },
+        }),
+        surfaceOp: 'append',
+      },
+      {
+        type: 'test/compact-projection',
+        seq: SessionSeq(1),
+        time: 2,
+        data: { seq: SessionSeq(0) },
+      },
+      {
+        type: 'user/message',
+        seq: SessionSeq(2),
+        time: 3,
+        data: createUserMessage({
+          content: [{ type: 'text', text: 'after projection' }],
+          source: { kind: 'user' },
+        }),
+        surfaceOp: 'append',
+      },
+    ]
+    TestPersistence.reset([{ meta: stored, events }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    try {
+      ctx.sessions.registerMessageProjection(projection)
+      const open = vi.spyOn(ctx.sessionPersistence, 'open')
+      const snapshot = await ctx.sessionQuery.readSurface(stored.id)
+
+      expect(open).not.toHaveBeenCalled()
+      expect(TestPersistence.windowOpenCalls).toBe(1)
+      expect(TestPersistence.windowCloseCalls).toBe(1)
+      expect(snapshot.capturedThroughSeq).toBe(2)
+      expect(snapshot.events.map(event => event.seq)).toEqual([SessionSeq(0), SessionSeq(2)])
+      expect(snapshot.events[0]).toMatchObject({
+        type: 'user/message',
+        data: { content: [{ type: 'text', text: 'projection source body' }] },
+      })
+      expect(seen).toEqual(['projection source body'])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('returns a bounded detached raw-event window and validates the request', async () => {
     const ctx = await liveContext({ readWindowMax: 1 })
     const session = await createLiveSession(ctx, { id: brandString<SessionId>('window'), meta: { cwd: '/work' } })
